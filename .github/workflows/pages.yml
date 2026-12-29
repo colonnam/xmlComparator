@@ -44,6 +44,7 @@ jobs:
       - run: npm run test:progress
       - run: npm run test:result-summary
       - run: npm run test:candidates
+      - run: npm run test:doctype
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

@@ -39,7 +39,9 @@
     "test:result-summary": "node tests/result-summary.mjs",
     "test:candidates": "node tests/candidates.mjs",
     "benchmark:candidates": "node benchmarks/candidates-ten-megabytes.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:doctype": "node tests/doctype.mjs",
+    "benchmark:doctype": "node benchmarks/doctype-ten-megabytes.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^4.4.1",

@@ -46,8 +46,10 @@ self.onmessage = async (event:MessageEvent) => {
   try {
     const text=await readSource(event.data.source)
     await init()
-    compare_xml(text,text,'',true,'{}') // Use the same input policy as the comparator.
+    const checked=JSON.parse(compare_xml(text,text,'',true,'{}')) // Même politique d’analyse que le comparateur.
     const doc=parseXmlDocument(text)
+    if (event.data.action==='xpath' && checked.some((change:any)=>change.kind==='uncertain' && change.path==='/doctype()')) throw new Error('XPath indisponible : la DTD de ce document n’est pas entièrement évaluée.')
+    if (event.data.action==='format' && doc.doctype) throw new Error('Formatage indisponible pour un document avec DOCTYPE afin de préserver sa déclaration DTD.')
     if(event.data.action==='xpath') {
       const expression=String(event.data.expression).trim()
       if(!expression) throw new Error('Saisissez une expression XPath.')

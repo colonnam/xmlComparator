@@ -10,6 +10,7 @@ enum Content {
     Child,
     Comment(String),
     ProcessingInstruction(String),
+    DocType(String),
 }
 
 #[derive(Debug)]
@@ -53,6 +54,71 @@ fn validate_xml_characters(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_entity_literal(raw:&str)->Result<(),String> {
+    use xmlparser::XmlCharExt;
+    validate_xml_characters(raw)?;
+    let mut remaining=raw;
+    while let Some(start)=remaining.find(['&','%']) {
+        let tail=&remaining[start..];
+        let end=tail.find(';').ok_or("Référence incomplète dans une entité DTD")?;
+        let name=&tail[1..end];
+        if tail.starts_with('&') && name.starts_with('#') {
+            let value=quick_xml::escape::unescape(&tail[..=end]).map_err(|e|format!("Référence DTD invalide : {e}"))?;
+            validate_xml_characters(&value)?;
+        } else {
+            let mut chars=name.chars();
+            if !chars.next().is_some_and(|c|c.is_xml_name_start()) || !chars.all(|c|c.is_xml_name()) {
+                return Err("Nom de référence d’entité DTD invalide".into());
+            }
+        }
+        remaining=&tail[end+1..];
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum EntityDecl<'a> { Internal(&'a str), External }
+
+// La DTD est locale au document. Les ressources externes ne sont jamais
+// ouvertes. Limiter travail et expansion évite les entités récursives ou explosives.
+fn decode_entities(raw:&str, entities:&HashMap<&str,EntityDecl<'_>>, stack:&mut Vec<String>, work:&mut usize, expanded:&mut usize) -> Result<String,String> {
+    const MAX_ENTITY:usize=1024*1024;
+    if !stack.is_empty() {
+        *work=work.checked_sub(raw.len()).ok_or("Limite de traitement des entités DTD dépassée")?;
+        if raw.contains('<') {return Err("Les entités DTD contenant du balisage ne sont pas prises en charge.".into())}
+        if raw.contains('%') {return Err("Les entités paramètres DTD ne sont pas prises en charge.".into())}
+    }
+    let mut out=String::new(); let mut remaining=raw;
+    while let Some(start)=remaining.find('&') {
+        out.push_str(&remaining[..start]);
+        let tail=&remaining[start..];
+        let end=tail.find(';').ok_or("Référence d’entité XML incomplète")?;
+        let reference=&tail[..=end]; let name=&tail[1..end];
+        if name.starts_with('#') || matches!(name,"amp"|"lt"|"gt"|"quot"|"apos") {
+            let value=quick_xml::escape::unescape(reference).map_err(|e|format!("Référence XML invalide : {e}"))?;
+            out.push_str(&value);
+        } else {
+            if stack.len()>=16 || stack.iter().any(|entry|entry==name) {return Err(format!("Entité DTD récursive ou trop profonde : {name}"))}
+            match entities.get(name) {
+                Some(EntityDecl::External) => return Err(format!("Entité externe non chargée : {name}")),
+                Some(EntityDecl::Internal(value)) => {
+                    stack.push(name.to_string());
+                    let replacement=decode_entities(value,entities,stack,work,expanded)?;
+                    stack.pop();
+                    *expanded=expanded.checked_sub(replacement.len()).ok_or("Limite d’expansion des entités DTD dépassée")?;
+                    out.push_str(&replacement);
+                }
+                None => return Err(format!("Entité non déclarée ou disponible uniquement dans une DTD externe : {name}")),
+            }
+        }
+        if !stack.is_empty() && out.len()>MAX_ENTITY {return Err("Entité DTD trop volumineuse".into())}
+        remaining=&tail[end+1..];
+    }
+    if !stack.is_empty() && out.len().saturating_add(remaining.len())>MAX_ENTITY {return Err("Entité DTD trop volumineuse".into())}
+    out.push_str(remaining);
+    Ok(out)
+}
+
 fn append_text(content: &mut Vec<Content>, value: &str) {
     if let Some(Content::Text(last)) = content.last_mut() { last.push_str(value); }
     else { content.push(Content::Text(value.to_string())); }
@@ -64,16 +130,56 @@ struct Outside {
     offset: usize,
     line: usize,
 }
+fn dtd_has_attlist(value:&str)->bool {
+    let bytes=value.as_bytes(); let mut i=0;
+    while i<bytes.len() {
+        if bytes[i..].starts_with(b"<!--") {
+            i+=4;
+            while i<bytes.len() && !bytes[i..].starts_with(b"-->") {i+=1;}
+            i=(i+3).min(bytes.len());
+        } else if bytes[i]==b'\'' || bytes[i]==b'"' {
+            let quote=bytes[i]; i+=1;
+            while i<bytes.len() && bytes[i]!=quote {i+=1;}
+            i=(i+1).min(bytes.len());
+        } else if bytes[i..].starts_with(b"<!ATTLIST") {return true}
+        else {i+=1;}
+    }
+    false
+}
+
 #[derive(Debug)]
 struct Document {
     root: Node,
     prologue: Vec<Outside>,
     epilogue: Vec<Outside>,
+    doctype: Option<Outside>,
+    dtd_incomplete: bool,
 }
 
 fn parse(input: &str) -> Result<Document, String> {
+    let mut doctype_name: Option<String> = None;
+    let mut dtd_incomplete = false;
+    let mut entities:HashMap<&str,EntityDecl<'_>>=HashMap::new();
     for token in xmlparser::Tokenizer::from(input) {
-        token.map_err(|error| format!("XML invalide : {error}"))?;
+        match token.map_err(|error| format!("XML invalide : {error}"))? {
+            xmlparser::Token::DtdStart {name,external_id,..} | xmlparser::Token::EmptyDtd {name,external_id,..} => {
+                doctype_name = Some(name.as_str().to_string());
+                dtd_incomplete |= external_id.is_some();
+            }
+            xmlparser::Token::EntityDeclaration {name,definition,span} => {
+                if let xmlparser::EntityDefinition::EntityValue(value)=definition {validate_entity_literal(value.as_str())?;}
+                if span.as_str().trim_start_matches("<!ENTITY").trim_start().starts_with('%') {dtd_incomplete=true;}
+                else {
+                    if entities.len()>=4096 {return Err("Trop de déclarations d’entités DTD".into())}
+                    let definition=match definition {
+                        xmlparser::EntityDefinition::EntityValue(value)=>EntityDecl::Internal(value.as_str()),
+                        xmlparser::EntityDefinition::ExternalId(_)=>EntityDecl::External,
+                    };
+                    entities.entry(name.as_str()).or_insert(definition);
+                }
+            }
+            _ => {}
+        }
     }
     let mut reader = Reader::from_str(input);
     reader.config_mut().trim_text(false);
@@ -83,6 +189,9 @@ fn parse(input: &str) -> Result<Document, String> {
     let mut root = None;
     let mut prologue = Vec::new();
     let mut epilogue = Vec::new();
+    let mut doctype = None;
+    let mut entity_work=8*1024*1024;
+    let mut entity_expansion=8*1024*1024;
     let newlines: Vec<usize> = input.bytes().enumerate().filter_map(|(i,b)| (b == b'\n').then_some(i)).collect();
     loop {
         let offset = reader.buffer_position() as usize;
@@ -96,7 +205,8 @@ fn parse(input: &str) -> Result<Document, String> {
                 for a in e.attributes() {
                     let a = a.map_err(|e| e.to_string())?;
                     let key = std::str::from_utf8(a.key.as_ref()).map_err(|e| e.to_string())?.to_string();
-                    let value = a.unescape_value().map_err(|e| e.to_string())?.to_string();
+                    let raw=std::str::from_utf8(a.value.as_ref()).map_err(|e|e.to_string())?;
+                    let value=decode_entities(raw,&entities,&mut Vec::new(),&mut entity_work,&mut entity_expansion)?;
                     validate_xml_characters(&value)?;
                     const XML_URI: &str = "http://www.w3.org/XML/1998/namespace";
                     const XMLNS_URI: &str = "http://www.w3.org/2000/xmlns/";
@@ -114,6 +224,9 @@ fn parse(input: &str) -> Result<Document, String> {
                     else { raw_attrs.push((key,value)); }
                 }
                 let name = std::str::from_utf8(e.name().as_ref()).map_err(|e|e.to_string())?.to_string();
+                if stack.is_empty() && root.is_none() && doctype_name.as_deref().is_some_and(|expected|expected!=name) {
+                    return Err("Le nom du DOCTYPE ne correspond pas à l’élément racine.".into());
+                }
                 let name = expanded_name(&name, &scope, true)?;
                 let mut attrs = BTreeMap::new();
                 for (key,value) in raw_attrs {
@@ -139,7 +252,8 @@ fn parse(input: &str) -> Result<Document, String> {
                 else if root.replace(node).is_some() { return Err("Plusieurs éléments racines".into()) }
             }
             Event::Text(e) => {
-                let value = e.unescape().map_err(|e| e.to_string())?;
+                let raw=std::str::from_utf8(e.as_ref()).map_err(|e|e.to_string())?;
+                let value=decode_entities(raw,&entities,&mut Vec::new(),&mut entity_work,&mut entity_expansion)?;
                 validate_xml_characters(&value)?;
                 if let Some(node) = stack.last_mut() { append_text(&mut node.content, &value); }
                 else if !value.trim().is_empty() { return Err("Texte hors de la racine".into()); }
@@ -165,13 +279,17 @@ fn parse(input: &str) -> Result<Document, String> {
                     if root.is_some() {epilogue.push(entry)} else {prologue.push(entry)}
                 }
             }
-            Event::DocType(_) => return Err("Les déclarations DOCTYPE ne sont pas prises en charge.".into()),
+            Event::DocType(e) => {
+                let value=std::str::from_utf8(e.as_ref()).map_err(|e|e.to_string())?;
+                if dtd_has_attlist(value) {dtd_incomplete=true;}
+                doctype=Some(Outside {content:Content::DocType(value.to_string()),offset,line});
+            },
             Event::Eof => break,
             _ => {}
         }
     }
     if !stack.is_empty() { return Err("Document XML incomplet".into()) }
-    Ok(Document {root:root.ok_or("Document XML vide")?,prologue,epilogue})
+    Ok(Document {root:root.ok_or("Document XML vide")?,prologue,epilogue,doctype,dtd_incomplete})
 }
 
 #[derive(Serialize, Debug)]
@@ -709,6 +827,19 @@ fn compare_with_options(before: &str, after: &str, key: &str, ignore_whitespace:
         item.before_offset=old.get(different).map(|x|x.offset);
         item.after_offset=new.get(different).map(|x|x.offset);
     }
+    let old_type=old_doc.doctype.as_ref(); let new_type=new_doc.doctype.as_ref();
+    if old_type.map(|v|&v.content)!=new_type.map(|v|&v.content) {
+        change(&mut changes,"modified","/doctype()".into(),old_type.map(|v|format!("{:?}",v.content)),new_type.map(|v|format!("{:?}",v.content)),"Déclaration DOCTYPE",None,None);
+        let item=changes.last_mut().unwrap();
+        item.before_line=old_type.map(|v|v.line); item.after_line=new_type.map(|v|v.line);
+        item.before_offset=old_type.map(|v|v.offset); item.after_offset=new_type.map(|v|v.offset);
+    }
+    if old_doc.dtd_incomplete || new_doc.dtd_incomplete {
+        change(&mut changes,"uncertain","/doctype()".into(),None,None,"DTD externe, entités paramètres ou attributs par défaut non évalués",None,None);
+        let item=changes.last_mut().unwrap();
+        item.before_line=old_type.map(|v|v.line); item.after_line=new_type.map(|v|v.line);
+        item.before_offset=old_type.map(|v|v.offset); item.after_offset=new_type.map(|v|v.offset);
+    }
     compare_outside(&old_doc.prologue,&new_doc.prologue,"/prologue()/node()",&mut changes);
     compare_nodes(&old_doc.root,&new_doc.root,&format!("/{}",old_doc.root.name),key,ignore_whitespace,None,&mut changes);
     compare_outside(&old_doc.epilogue,&new_doc.epilogue,"/épilogue()/node()",&mut changes);
@@ -1086,6 +1217,45 @@ mod tests {
         let c:Vec<serde_json::Value>=serde_json::from_str(&raw).unwrap();
         assert_eq!(c.len(),1);
         assert_eq!(c[0]["path"],"/prologue()/node()");
+    }
+    #[test] fn accepts_plain_doctype_and_detects_changes() {
+        assert_eq!(changes("<!DOCTYPE r><r/>","<!DOCTYPE r><r/>").len(),0);
+        let c=changes("<!DOCTYPE r><r/>","<r/>");
+        assert_eq!(c.len(),1); assert_eq!(c[0]["path"],"/doctype()");
+        assert_eq!(c[0]["detail"],"Déclaration DOCTYPE");
+        assert!(compare("<!DOCTYPE x><r/>","<r/>","id",true).is_err());
+        let namespaced="<!DOCTYPE p:r><p:r xmlns:p='urn:r'/>";
+        assert_eq!(changes(namespaced,namespaced).len(),0);
+    }
+    #[test] fn external_dtd_is_not_fetched_or_claimed_complete() {
+        let x="<!DOCTYPE r SYSTEM 'https://example.invalid/x.dtd'><r/>";
+        let c=changes(x,x); assert_eq!(c.len(),1);
+        assert_eq!(c[0]["kind"],"uncertain"); assert_eq!(c[0]["path"],"/doctype()");
+    }
+    #[test] fn internal_text_entities_are_compared_and_bounded() {
+        let a="<!DOCTYPE r [<!ENTITY base 'salut'><!ENTITY msg '&base; monde'>]><r a='&msg;'>&msg;</r>";
+        let b="<!DOCTYPE r [<!ENTITY base 'salut'><!ENTITY msg '&base; monde'>]><r a='salut monde'>salut monde</r>";
+        assert_eq!(changes(a,b).len(),0);
+        let invalid_unused="<!DOCTYPE r [<!ENTITY a '&#0;'>]><r/>";
+        assert!(compare(invalid_unused,invalid_unused,"",true).is_err());
+        let invalid_name="<!DOCTYPE r [<!ENTITY a '&;'>]><r/>";
+        assert!(compare(invalid_name,invalid_name,"",true).is_err());
+        let recursive="<!DOCTYPE r [<!ENTITY a '&a;'>]><r>&a;</r>";
+        assert!(compare(recursive,recursive,"",true).unwrap_err().contains("récursive"));
+        let markup="<!DOCTYPE r [<!ENTITY a '<x/>'>]><r>&a;</r>";
+        assert!(compare(markup,markup,"",true).unwrap_err().contains("balisage"));
+        let parameter="<!DOCTYPE r [<!ENTITY a '%x;'>]><r>&a;</r>";
+        assert!(compare(parameter,parameter,"",true).unwrap_err().contains("paramètres"));
+        let external="<!DOCTYPE r [<!ENTITY a SYSTEM 'https://example.invalid/x'>]><r>&a;</r>";
+        assert!(compare(external,external,"",true).unwrap_err().contains("externe"));
+        let expansion=format!("<!DOCTYPE r [<!ENTITY a '{}'>]><r>&a;</r>","x".repeat(1_048_577));
+        assert!(compare(&expansion,&expansion,"",true).unwrap_err().contains("volumineuse"));
+    }
+    #[test] fn default_dtd_attributes_are_reported_incomplete() {
+        let harmless="<!DOCTYPE r [<!-- <!ATTLIST r code CDATA 'a'> --><!ENTITY x '<!ATTLIST r code CDATA \"b\">'>]><r/>";
+        assert_eq!(changes(harmless,harmless).len(),0);
+        let x="<!DOCTYPE r [<!ATTLIST r code CDATA 'a'>]><r/>";
+        let c=changes(x,x); assert_eq!(c.len(),1); assert_eq!(c[0]["kind"],"uncertain");
     }
     #[test] fn invalid_xml_is_error() { assert!(compare("<a>","<a/>","id",true).is_err()); }
     #[test] fn change_offsets_are_utf8_byte_positions() {

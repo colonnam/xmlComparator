@@ -30,6 +30,7 @@ function resolveRelative(base:string,location:string):string {
 
 function refs(xml:string, path:string):string[] {
   const doc=parseXmlDocument(xml)
+  if(doc.doctype) throw new Error(`DOCTYPE non pris en charge dans le schéma ${path}.`)
   const root=doc.documentElement
   if(root.namespaceURI!==XSD || root.localName!=='schema') throw new Error(`Le fichier ${path} n’est pas un schéma XSD.`)
   const result:string[]=[]
@@ -48,6 +49,7 @@ self.onmessage=async (event:MessageEvent<Input>)=>{
   await init()
   const xml=await readSource(source)
   compare_xml(xml,xml,'',true,'{}')
+  if(xml.includes('<!DOCTYPE') && parseXmlDocument(xml).doctype) throw new Error('Validation XSD indisponible pour un document avec DOCTYPE.')
   const mainPath='schemas/'+safePath(schema.name)
   const main=await readSource(schema)
   const files=new Map<string,string>([[mainPath,main]])

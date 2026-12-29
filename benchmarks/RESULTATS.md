@@ -109,3 +109,8 @@ Sur le même Mac M3 Max avec 36 Go, deux fichiers de 10 000 000 octets ont été
 Pour une ambiguïté entre parents avec le même nombre de candidats, elles sont de 912, 887, 890, 892 et 880 ms sur Chromium, de 1 167, 1 137, 1 146, 1 138 et 1 125 ms sur Firefox, et de 834, 819, 818, 825 et 847 ms sur WebKit. Un seul groupe incertain est présenté, sans déplacement inventé. Chaque liste affiche 25 candidats à la fois et permet d’atteindre directement la dernière page. Les 100 000 candidats de chaque côté ont été vérifiés dans l’export JSON, qui représente environ 31 Mo dans cet essai. La mémoire et le temps de téléchargement de l’export n’ont pas été mesurés. Les chiffres dépendent de la machine et ne remplacent pas un test de Safari.
 
 Le scénario est reproductible avec `npm run benchmark:candidates`, et avec `CROSS_PARENT=1 npm run benchmark:candidates` pour le cas entre parents. Après ajout du surlignage des balises, le scénario des 1 000 modifications sur une ligne a donné 630, 613, 599, 600 et 616 ms sur Chromium, avec un 95e centile de 67,2 ms sur 100 navigations jusqu’aux deux extraits.
+
+
+## DOCTYPE et entités textuelles
+
+Sur le même Mac M3 Max, deux fichiers de 10 000 000 octets contenant un DOCTYPE et 100 000 éléments avec une entité interne textuelle ont été comparés cinq fois dans Chromium 161. Les durées du clic au résultat sont de 587, 564, 550, 566 et 566 ms. Les 1 000 modifications attendues ont été vérifiées dans l’export JSON. Le scénario contient du remplissage d’espaces et ne mesure pas tous les types de DTD. Il se reproduit avec `npm run benchmark:doctype`.

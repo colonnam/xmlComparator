@@ -10,9 +10,10 @@ Les travaux suivants restent au plan après la mise en ligne :
 - [ ] Étendre et vérifier l’association et la fusion des structures complexes. Les opérations ambiguës ou non prises en charge restent bloquées.
 - [ ] Vérifier Safari lui-même et réaliser une revue manuelle avec lecteur d’écran. L’automatisation distante de Safari est actuellement désactivée sur la machine de test.
 - [ ] Compléter les mesures sur d’autres documents et machines, notamment la mémoire et les scénarios complexes.
-- [ ] Vérifier la première exécution GitHub Actions et le site Pages publié.
+- [x] Vérifier la première exécution GitHub Actions réussie et le site Pages publié.
+- [ ] Étendre la prise en charge des DTD, notamment la fusion, le formatage, la validation XSD et les entités contenant du balisage, sans accès aux ressources externes.
 
-La version actuelle accepte les XML UTF-8. Les déclarations DOCTYPE sont signalées comme non prises en charge. La validation XSD cible XSD 1.0. La version web ne certifie pas l’égalité de tous les documents XML complexes.
+La version actuelle accepte les XML UTF-8 et les déclarations DOCTYPE avec entités internes textuelles. Les DTD externes et les attributs par défaut ne sont pas évalués. La validation XSD cible XSD 1.0 et ne prend pas encore les documents avec DOCTYPE. La version web ne certifie pas l’égalité de tous les documents XML complexes.
 
 **Première livraison** — comparer deux fichiers XML de **10 Mo chacun** dans le navigateur, comprendre les écarts et naviguer entre eux sans bloquer la page.
 

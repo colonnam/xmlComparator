@@ -15,6 +15,7 @@ self.onmessage=async (event:MessageEvent<Work>)=>{
   compare_xml(oldText,oldText,'',true,'{}')
   compare_xml(newText,newText,'',true,'{}')
   const oldDoc=parseXmlDocument(oldText), newDoc=parseXmlDocument(newText)
+  if(oldDoc.doctype || newDoc.doctype) throw new Error('Fusion indisponible pour un document avec DOCTYPE afin de préserver sa déclaration DTD.')
   const childCache=new WeakMap<object,any[]>()
   function resolve(doc:any,path:number[]|null):any {
    if(path===null) throw new Error('Position source indisponible pour une différence.')

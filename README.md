@@ -1,6 +1,6 @@
 # xmlComparator
 
-Application web de comparaison XML. Le moteur Rust s'exécute dans un Web Worker grâce à WebAssembly et les fichiers restent dans le navigateur.
+Application disponible sur [xmlComparator](https://colonnam.github.io/xmlComparator/). Le moteur Rust s'exécute dans un Web Worker grâce à WebAssembly et les fichiers restent dans le navigateur.
 
 ## Démarrer
 
@@ -36,7 +36,7 @@ La comparaison de dossiers parcourt récursivement les fichiers XML et les assoc
 
 Le test de dossiers se lance avec `npm run test:directories` pendant que la version compilée est servie localement.
 
-Avant comparaison, une analyse syntaxique XML 1.0 détecte notamment les noms invalides, les déclarations incorrectes et les caractères interdits. Les déclarations DOCTYPE ne sont pas prises en charge et produisent une erreur explicite. Les commentaires et instructions de traitement situés avant ou après la racine sont comparés, et l'option d'exclusion des commentaires s'applique également à eux.
+Avant comparaison, une analyse syntaxique XML 1.0 détecte notamment les noms invalides, les déclarations incorrectes et les caractères interdits. Les déclarations DOCTYPE sont comparées et les entités internes textuelles sont résolues avec des limites de taille et de profondeur. Les ressources et entités externes ne sont jamais chargées. Une DTD externe ou une déclaration d’attributs par défaut rend le résultat incomplet et est signalée. Les entités paramètres ne sont pas évaluées et leur utilisation peut produire une erreur explicite. Une entité référencée contenant du balisage produit également une erreur explicite. Pour préserver la DTD, la fusion, le formatage et la validation XSD restent indisponibles pour les documents contenant un DOCTYPE. Les commentaires et instructions de traitement situés avant ou après la racine sont comparés, et l’option d’exclusion des commentaires s’applique également à eux. Le test se lance avec `npm run test:doctype` et la mesure sur 10 Mo avec `npm run benchmark:doctype`.
 
 La recherche XPath 3.1 sélectionne des nœuds dans l'un des documents. Les préfixes sont résolus à partir de la racine du document. La liste affiche les 100 premiers résultats au maximum. Le formatage est proposé dans une zone de prévisualisation et peut ensuite être utilisé comme document de comparaison. Il conserve les contenus mixtes et `xml:space`, mais peut modifier les espaces entre éléments. Ces opérations s'exécutent localement dans un worker séparé. Une expression XPath peut également sélectionner les éléments ou attributs à exclure de la comparaison.
 

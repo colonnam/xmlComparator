@@ -24,11 +24,12 @@ export function summarizeChanges(changes: Change[]) {
     if (change.kind === 'uncertain') { toReview++; continue }
     operations++
     // Les commentaires et instructions hors racine ne sont pas des éléments.
-    if (change.path.startsWith('/prologue()/') || change.path.startsWith('/épilogue()/')) continue
+    if (change.path === '/doctype()' || change.path.startsWith('/prologue()/') || change.path.startsWith('/épilogue()/')) continue
     if (change.before_offset != null) elements.add(`before:${change.before_offset}`)
     else if (change.after_offset != null) elements.add(`after:${change.after_offset}`)
   }
-  return { elements: elements.size, operations, toReview }
+  const incomplete=changes.some(change=>change.kind==='uncertain' && change.path==='/doctype()')
+  return incomplete ? { elements: elements.size, operations, toReview, incomplete:true as const } : { elements: elements.size, operations, toReview }
 }
 
 function escapeMarkup(value: unknown): string {
@@ -58,11 +59,11 @@ export function renderReport(report: Report, format: 'json' | 'xml' | 'html'): s
       ).join('\n')
       return `  <difference>\n${fields}\n  </difference>`
     }).join('\n')
-    return `<?xml version="1.0" encoding="UTF-8"?>\n<rapport>\n  <resume><elements>${summary.elements}</elements><operations>${summary.operations}</operations><casAVerifier>${summary.toReview}</casAVerifier></resume>\n  <options>\n${optionFields}\n  </options>\n${rows}\n</rapport>\n`
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<rapport>\n  <resume><elements>${summary.elements}</elements><operations>${summary.operations}</operations><casAVerifier>${summary.toReview}</casAVerifier>${summary.incomplete ? "<incomplete>true</incomplete>" : ""}</resume>\n  <options>\n${optionFields}\n  </options>\n${rows}\n</rapport>\n`
   }
   const options = entries.map(([key,value]) => `<li>${escapeMarkup(key)} = ${escapeMarkup(value)}</li>`).join('')
   const candidateList = (items:Candidate[] | undefined) => items?.length
     ? `<ul>${items.map(item => `<li>Ligne ${item.line} · position ${item.sibling_position} · ${escapeMarkup(item.preview)}</li>`).join('')}</ul>` : '—'
   const rows = report.changes.map(c => `<tr><td>${escapeMarkup(c.kind)}</td><td><code>${escapeMarkup(c.path)}</code></td><td><code>${escapeMarkup(c.after_path ?? '—')}</code></td><td>${escapeMarkup(c.before ?? '—')}</td><td>${escapeMarkup(c.after ?? '—')}</td><td>${escapeMarkup(c.detail)}</td><td>${escapeMarkup(c.before_line ?? '—')} / ${escapeMarkup(c.after_line ?? '—')}</td><td>${escapeMarkup(c.matched_by ?? '—')}</td><td>${escapeMarkup(c.before_context ?? '—')}</td><td>${escapeMarkup(c.after_context ?? '—')}</td><td>${candidateList(c.before_candidates)}</td><td>${candidateList(c.after_candidates)}</td></tr>`).join('\n')
-  return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Rapport XML</title><style>body{font-family:system-ui;margin:2rem;color:#17233a}table{border-collapse:collapse;width:100%}td,th{border:1px solid #d5dbe5;text-align:left;padding:.6rem;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere}th{background:#edf1f7}</style></head><body><h1>Rapport de comparaison XML</h1><p>${summary.elements} élément${summary.elements>1?'s':''} identifié${summary.elements>1?'s':''} · ${summary.operations} opération${summary.operations>1?'s':''} confirmée${summary.operations>1?'s':''} · ${summary.toReview} cas à vérifier</p><h2>Options</h2><ul>${options}</ul><table><thead><tr><th>Type</th><th>Chemin</th><th>Destination</th><th>Avant</th><th>Après</th><th>Détail</th><th>Lignes avant / après</th><th>Association</th><th>Contexte avant</th><th>Contexte après</th><th>Candidats avant</th><th>Candidats après</th></tr></thead><tbody>${rows}</tbody></table></body></html>`
+  return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Rapport XML</title><style>body{font-family:system-ui;margin:2rem;color:#17233a}table{border-collapse:collapse;width:100%}td,th{border:1px solid #d5dbe5;text-align:left;padding:.6rem;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere}th{background:#edf1f7}</style></head><body><h1>Rapport de comparaison XML</h1><p>${summary.elements} élément${summary.elements>1?'s':''} ${summary.incomplete ? `repéré${summary.elements>1?'s':''} sous réserve` : `identifié${summary.elements>1?'s':''}`} · ${summary.operations} opération${summary.operations>1?'s':''} ${summary.incomplete ? `détectée${summary.operations>1?'s':''} sous réserve` : `confirmée${summary.operations>1?'s':''}`} · ${summary.toReview} cas à vérifier</p><h2>Options</h2><ul>${options}</ul><table><thead><tr><th>Type</th><th>Chemin</th><th>Destination</th><th>Avant</th><th>Après</th><th>Détail</th><th>Lignes avant / après</th><th>Association</th><th>Contexte avant</th><th>Contexte après</th><th>Candidats avant</th><th>Candidats après</th></tr></thead><tbody>${rows}</tbody></table></body></html>`
 }
