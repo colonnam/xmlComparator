@@ -32,7 +32,7 @@ try {
   assert(await fileInput.evaluate(e => e === document.activeElement), 'Sélecteur de fichier inaccessible au clavier')
   assert.notEqual(await fileInput.evaluate(e => getComputedStyle(e.closest('label')).outlineStyle), 'none', 'Focus du sélecteur invisible')
   const chooserEvent = page.waitForEvent('filechooser')
-  await page.keyboard.press('Enter')
+  await page.keyboard.press('Space')
   const chooser = await chooserEvent
   await chooser.setFiles({ name: 'clavier.xml', mimeType: 'application/xml', buffer: Buffer.from('<r/>') })
   assert.match(await page.locator('.source-name').first().textContent(), /clavier\.xml/)

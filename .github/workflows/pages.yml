@@ -23,7 +23,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - run: cargo install wasm-bindgen-cli --version 0.2.131 --locked
+      - name: Installer wasm-bindgen vérifié
+        run: |
+          curl -fsSL https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.131/wasm-bindgen-0.2.131-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/wasm-bindgen.tar.gz"
+          echo "98086fb6ceb07d67906c476c7d1ea86fa1a0c6b8ccf5d1023acdaf7088fec862  $RUNNER_TEMP/wasm-bindgen.tar.gz" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/wasm-bindgen"
+          tar -xzf "$RUNNER_TEMP/wasm-bindgen.tar.gz" -C "$RUNNER_TEMP/wasm-bindgen" --strip-components=1
+          echo "$RUNNER_TEMP/wasm-bindgen" >> "$GITHUB_PATH"
       - run: npm ci
       - run: cargo test --manifest-path wasm/Cargo.toml --locked
       - run: cargo build --manifest-path wasm/Cargo.toml --release --target wasm32-unknown-unknown --locked
