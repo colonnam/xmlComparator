@@ -25,10 +25,10 @@ jobs:
           targets: wasm32-unknown-unknown
       - run: cargo install wasm-bindgen-cli --version 0.2.131 --locked
       - run: npm ci
-      - run: npm run typecheck
       - run: cargo test --manifest-path wasm/Cargo.toml --locked
       - run: cargo build --manifest-path wasm/Cargo.toml --release --target wasm32-unknown-unknown --locked
       - run: wasm-bindgen wasm/target/wasm32-unknown-unknown/release/xml_comparator.wasm --target web --out-dir wasm/pkg
+      - run: npm run typecheck
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run test:pages
