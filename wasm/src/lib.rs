@@ -19,6 +19,7 @@ struct Node {
     attrs: BTreeMap<String, String>,
     content: Vec<Content>,
     children: Vec<Node>,
+    subtree_hash: u64,
     preserve_space: bool,
     offset: usize,
     line: usize,
@@ -297,7 +298,7 @@ fn parse(input: &str) -> Result<Document, String> {
                 let source_index=stack.last().map_or(0, |parent|parent.children.len());
                 let root_has_default_ns = stack.first().map_or_else(
                     || scope.get("").is_some_and(|uri| !uri.is_empty()), |root| root.root_has_default_ns);
-                let node = Node { name, attrs, root_has_default_ns, content:Vec::new(), children: Vec::new(), preserve_space, offset, line, source_index, same_name_index:0, has_excluded_namesake:false };
+                let node = Node { name, attrs, root_has_default_ns, content:Vec::new(), children: Vec::new(), subtree_hash:0, preserve_space, offset, line, source_index, same_name_index:0, has_excluded_namesake:false };
                 if matches!(event, Event::Empty(_)) {
                     if let Some(parent) = stack.last_mut() { parent.content.push(Content::Child); parent.children.push(node) }
                     else if root.replace(node).is_some() { return Err("Plusieurs éléments racines".into()) }
@@ -367,7 +368,7 @@ fn assign_sibling_ranks(parent: &mut Node) {
     for child in &mut parent.children {
         let rank=ranks.entry(child.name.clone()).or_default();
         *rank+=1;
-        child.same_name_index=*rank;
+        child.same_name_index = *rank;
         assign_sibling_ranks(child);
     }
 }
@@ -426,6 +427,7 @@ struct Change {
     #[serde(skip)] before_previous_offset: Option<usize>, #[serde(skip)] before_next_offset: Option<usize>,
     #[serde(skip)] destination_before_parent_offset: Option<usize>, #[serde(skip)] source_after_parent_offset: Option<usize>,
 }
+#[allow(clippy::too_many_arguments)]
 fn change(out: &mut Vec<Change>, kind: &str, path: String, before: Option<String>, after: Option<String>, detail: &str, old: Option<&Node>, new: Option<&Node>) {
     out.push(Change { kind: kind.into(), path, before, after, detail: detail.into(),
         before_line: old.map(|n|n.line), after_line: new.map(|n|n.line),
@@ -453,17 +455,38 @@ fn relevant_content(node: &Node, ignore_ws: bool) -> impl Iterator<Item = &Conte
     })
 }
 
-fn ordered_content(node: &Node, ignore_ws: bool, paired_children: &HashMap<usize, usize>) -> Vec<String> {
+fn readable_content(content: &Content) -> String {
+    match content {
+        Content::Text(value) => value.clone(),
+        Content::Comment(value) => format!("<!--{value}-->"),
+        Content::ProcessingInstruction(value) => format!("<?{value}?>"),
+        Content::DocType(value) => format!("<!DOCTYPE {value}>"),
+        Content::Child => "Élément".into(),
+    }
+}
+
+fn ordered_content(
+    node: &Node,
+    ignore_ws: bool,
+    paired_children: &HashMap<usize, usize>,
+) -> (Vec<String>, Vec<String>) {
     let mut child_index = 0;
-    let mut result = Vec::new();
+    let mut keys = Vec::new();
+    let mut rendered = Vec::new();
     // Compare whitespace by slot, and compare the set of paired elements
     // between two fixed markers. A move inside a gap is already reported.
-    let mut run = Vec::new();
+    let mut run: Vec<(usize, String)> = Vec::new();
     let mut slots = Vec::new();
-    fn flush(run: &mut Vec<usize>, slots: &mut Vec<usize>, result: &mut [String]) {
-        run.sort_unstable();
-        for (index, pair) in slots.drain(..).zip(run.drain(..)) {
-            result[index] = format!("Child({pair})");
+    fn flush(
+        run: &mut Vec<(usize, String)>,
+        slots: &mut Vec<usize>,
+        keys: &mut [String],
+        rendered: &mut [String],
+    ) {
+        run.sort_unstable_by_key(|(pair, _)| *pair);
+        for (index, (pair, display)) in slots.drain(..).zip(run.drain(..)) {
+            keys[index] = format!("Child({pair})");
+            rendered[index] = display;
         }
     }
     for content in relevant_content(node, ignore_ws) {
@@ -471,35 +494,45 @@ fn ordered_content(node: &Node, ignore_ws: bool, paired_children: &HashMap<usize
             Content::Child => {
                 let child = &node.children[child_index];
                 if let Some(pair) = paired_children.get(&child.source_index) {
-                    slots.push(result.len());
-                    result.push(String::new());
-                    run.push(*pair);
+                    slots.push(keys.len());
+                    keys.push(String::new());
+                    rendered.push(String::new());
+                    run.push((*pair, format!("<{}>", xpath_element(child))));
                 }
                 child_index += 1;
             }
             other => {
                 if !matches!(other, Content::Text(t) if xml_whitespace_only(t)) {
-                    flush(&mut run, &mut slots, &mut result);
+                    flush(&mut run, &mut slots, &mut keys, &mut rendered);
                 }
-                result.push(format!("{other:?}"));
+                keys.push(format!("{other:?}"));
+                rendered.push(readable_content(other));
             }
         }
     }
-    flush(&mut run, &mut slots, &mut result);
-    result
+    flush(&mut run, &mut slots, &mut keys, &mut rendered);
+    (keys, rendered)
 }
 
-fn fingerprint(node: &Node, ignore_ws: bool) -> u64 {
+fn calculate_fingerprint(node: &Node, ignore_ws: bool) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     node.name.hash(&mut hash);
     node.attrs.hash(&mut hash);
     for content in relevant_content(node, ignore_ws) { content.hash(&mut hash); }
-    for child in &node.children { fingerprint(child, ignore_ws).hash(&mut hash); }
+    for child in &node.children { child.subtree_hash.hash(&mut hash); }
     hash.finish()
 }
 
+fn index_fingerprints(node: &mut Node, ignore_ws: bool) -> u64 {
+    for child in &mut node.children {
+        index_fingerprints(child, ignore_ws);
+    }
+    node.subtree_hash = calculate_fingerprint(node, ignore_ws);
+    node.subtree_hash
+}
+
 fn equivalent(a: &Node, b: &Node, ignore_ws: bool) -> bool {
-    a.name == b.name && a.attrs == b.attrs
+    a.subtree_hash == b.subtree_hash && a.name == b.name && a.attrs == b.attrs
         && relevant_content(a, ignore_ws).eq(relevant_content(b, ignore_ws))
         && a.children.len() == b.children.len()
         && a.children.iter().zip(&b.children).all(|(x,y)| equivalent(x,y,ignore_ws))
@@ -568,9 +601,10 @@ fn xpath_path_part(node: &Node, keys: Option<&[String]>) -> String {
     } else { format!("{name}[{}]",node.same_name_index) }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compare_nodes(a: &Node, b: &Node, path: &str, after_path: &str, key: &str, ignore_ws: bool, matched_by: Option<&str>, out: &mut Vec<Change>) {
     let direct_start = out.len();
-    if a == b { return; }
+    if equivalent(a, b, ignore_ws) { return; }
     if a.name != b.name {
         change(out, "modified", path.into(), Some(a.name.clone()), Some(b.name.clone()), "Nom de l’élément", Some(a), Some(b));
     }
@@ -597,8 +631,8 @@ fn compare_nodes(a: &Node, b: &Node, path: &str, after_path: &str, key: &str, ig
         let keys = get_keys(n)?;
         keys.iter().map(|k| n.attrs.get(k).cloned()).collect()
     };
-    let mut keys_a: HashMap<(String,Vec<String>), Vec<usize>> = HashMap::new();
-    let mut keys_b: HashMap<(String,Vec<String>), Vec<usize>> = HashMap::new();
+    let mut keys_a: BTreeMap<(String,Vec<String>), Vec<usize>> = BTreeMap::new();
+    let mut keys_b: BTreeMap<(String,Vec<String>), Vec<usize>> = BTreeMap::new();
     for (i,n) in a.children.iter().enumerate() { if let Some(v)=key_value(n) { keys_a.entry((n.name.clone(),v)).or_default().push(i) } }
     for (i,n) in b.children.iter().enumerate() { if let Some(v)=key_value(n) { keys_b.entry((n.name.clone(),v)).or_default().push(i) } }
     let mut pairs = Vec::new();
@@ -651,12 +685,27 @@ fn compare_nodes(a: &Node, b: &Node, path: &str, after_path: &str, key: &str, ig
     let mut exact: HashMap<u64, VecDeque<usize>> = HashMap::new();
     for (j, node) in b.children.iter().enumerate() {
         if !used_b.contains(&j) && !key_value(node).is_some() {
-            exact.entry(fingerprint(node, ignore_ws)).or_default().push_back(j);
+            exact.entry(node.subtree_hash).or_default().push_back(j);
         }
+    }
+    // Prefer identical subtrees that are already in the same sibling
+    // position. FIFO alone assigns the wrong duplicate to a modified node.
+    for (i, node) in a.children.iter().enumerate() {
+        if used_a.contains(&i) || key_value(node).is_some() { continue; }
+        let Some(other) = b.children.get(i) else { continue; };
+        if used_b.contains(&i) || key_value(other).is_some()
+            || node.subtree_hash != other.subtree_hash
+            || !equivalent(node, other, ignore_ws) { continue; }
+        pairs.push((i, i));
+        used_a.insert(i);
+        used_b.insert(i);
+    }
+    for candidates in exact.values_mut() {
+        candidates.retain(|index| !used_b.contains(index));
     }
     for (i, node) in a.children.iter().enumerate() {
         if used_a.contains(&i) || key_value(node).is_some() { continue; }
-        if let Some(candidates) = exact.get_mut(&fingerprint(node, ignore_ws)) {
+        if let Some(candidates) = exact.get_mut(&node.subtree_hash) {
             for _ in 0..candidates.len() {
                 let j = candidates.pop_front().unwrap();
                 if equivalent(node, &b.children[j], ignore_ws) {
@@ -669,11 +718,11 @@ fn compare_nodes(a: &Node, b: &Node, path: &str, after_path: &str, key: &str, ig
             }
         }
     }
-    let mut unmatched_by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut unmatched_by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (i,n) in b.children.iter().enumerate() {
         if !used_b.contains(&i) && !key_value(n).is_some() { unmatched_by_name.entry(&n.name).or_default().push(i); }
     }
-    let mut by_name_a: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut by_name_a: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (i,n) in a.children.iter().enumerate() {
         if !used_a.contains(&i) && !key_value(n).is_some() { by_name_a.entry(&n.name).or_default().push(i); }
     }
@@ -691,9 +740,9 @@ fn compare_nodes(a: &Node, b: &Node, path: &str, after_path: &str, key: &str, ig
     pairs.sort_by_key(|p| p.1);
     let old_pairs: HashMap<usize, usize> = pairs.iter().enumerate().map(|(pair,(i,_))|(a.children[*i].source_index,pair)).collect();
     let new_pairs: HashMap<usize, usize> = pairs.iter().enumerate().map(|(pair,(_,j))|(b.children[*j].source_index,pair)).collect();
-    let old_content = ordered_content(a, ignore_ws, &old_pairs);
-    let new_content = ordered_content(b, ignore_ws, &new_pairs);
-    let content_change = if old_content != new_content {
+    let (old_keys, old_content) = ordered_content(a, ignore_ws, &old_pairs);
+    let (new_keys, new_content) = ordered_content(b, ignore_ws, &new_pairs);
+    let content_change = if old_keys != new_keys {
         let index=out.len();
         change(out, "modified", format!("{path}/node()"), Some(old_content.join(" | ")), Some(new_content.join(" | ")), "Texte, commentaire ou ordre du contenu", Some(a), Some(b));
         if path!=after_path {out[index].after_path=Some(format!("{after_path}/node()"));}
@@ -716,8 +765,8 @@ fn compare_nodes(a: &Node, b: &Node, path: &str, after_path: &str, key: &str, ig
     let mut previous_stationary = vec![None; pairs.len()];
     let mut next_stationary = vec![None; pairs.len()];
     let mut last = None;
-    for idx in 0..pairs.len() {
-        previous_stationary[idx]=last;
+    for (idx, value) in previous_stationary.iter_mut().enumerate() {
+        *value=last;
         if stationary.contains(&idx) { last=Some(idx); }
     }
     last=None;
@@ -798,9 +847,9 @@ fn detect_cross_parent_moves(a:&Node,b:&Node,key:&str,ignore_ws:bool,changes:&mu
     for &i in &added {if let Some(n)=changes[i].after_offset.and_then(|o|new_nodes.get(&o)) {
         for keys in &keysets {if let Some(k)=id(n,keys) {right.entry(k).or_default().push(i);}}
     }}
-    let candidates:HashSet<Identity>=left.keys().filter(|k|right.contains_key(*k)).cloned().collect();
+    let candidates:BTreeSet<Identity>=left.keys().filter(|k|right.contains_key(*k)).cloned().collect();
     if candidates.is_empty() {return}
-    fn count(n:&Node,keys:&[Vec<String>],candidates:&HashSet<Identity>,counts:&mut HashMap<Identity,usize>) {
+    fn count(n:&Node,keys:&[Vec<String>],candidates:&BTreeSet<Identity>,counts:&mut HashMap<Identity,usize>) {
         for set in keys {if let Some(k)=id(n,set) {if candidates.contains(&k) {*counts.entry(k).or_default()+=1;}}}
         for child in &n.children {count(child,keys,candidates,counts);}
     }
@@ -1005,6 +1054,27 @@ pub fn compare_xml(before: &str, after: &str, key: &str, ignore_whitespace: bool
     let options: Exclusions = serde_json::from_str(exclusions_json).map_err(|e|JsValue::from_str(&format!("Options invalides : {e}")))?;
     compare_with_options(before,after,key,ignore_whitespace,&options).map_err(|e| JsValue::from_str(&e))
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct XmlCheck {
+    has_doctype: bool,
+    dtd_incomplete: bool,
+}
+
+fn check_document(text: &str) -> Result<XmlCheck, String> {
+    let document = parse(text)?;
+    Ok(XmlCheck {
+        has_doctype: document.doctype.is_some(),
+        dtd_incomplete: document.dtd_incomplete,
+    })
+}
+
+#[wasm_bindgen]
+pub fn check_xml(text: &str) -> Result<String, JsValue> {
+    let checked = check_document(text).map_err(|error| JsValue::from_str(&error))?;
+    serde_json::to_string(&checked).map_err(|error| JsValue::from_str(&error.to_string()))
+}
 #[cfg(test)]
 fn compare(before: &str, after: &str, key: &str, ignore_whitespace: bool) -> Result<String, String> {
     compare_with_options(before, after, key, ignore_whitespace, &Exclusions::default())
@@ -1037,6 +1107,8 @@ fn compare_with_options(before: &str, after: &str, key: &str, ignore_whitespace:
         apply_exclusions(a, options, &TargetIndex::new(&options.before_targets), &mut Vec::new(), ignore_whitespace);
         apply_exclusions(b, options, &TargetIndex::new(&options.after_targets), &mut Vec::new(), ignore_whitespace);
     }
+    index_fingerprints(a, ignore_whitespace);
+    index_fingerprints(b, ignore_whitespace);
     let mut changes=Vec::new();
     fn compare_outside(old:&[Outside],new:&[Outside],path:&str, dtd:Option<(usize,usize)>,out:&mut Vec<Change>) {
         // Only use a shared DOCTYPE as a landmark. Adding one is already a change.
@@ -1048,7 +1120,7 @@ fn compare_with_options(before: &str, after: &str, key: &str, ignore_whitespace:
         let Some(different) = different else { return };
         let describe = |items: &[Outside], boundary: usize| {
             if items.is_empty() { return None; }
-            let mut parts: Vec<_> = items.iter().map(|x|format!("{:?}",x.content)).collect();
+            let mut parts: Vec<_> = items.iter().map(|x|readable_content(&x.content)).collect();
             if dtd.is_some() {
                 parts.insert(items.partition_point(|x| x.offset < boundary), "DOCTYPE".into());
             }
@@ -1065,7 +1137,7 @@ fn compare_with_options(before: &str, after: &str, key: &str, ignore_whitespace:
     }
     let old_type=old_doc.doctype.as_ref(); let new_type=new_doc.doctype.as_ref();
     if old_type.map(|v|&v.content)!=new_type.map(|v|&v.content) {
-        change(&mut changes,"modified","/doctype()".into(),old_type.map(|v|format!("{:?}",v.content)),new_type.map(|v|format!("{:?}",v.content)),"Déclaration DOCTYPE",None,None);
+        change(&mut changes,"modified","/doctype()".into(),old_type.map(|v|readable_content(&v.content)),new_type.map(|v|readable_content(&v.content)),"Déclaration DOCTYPE",None,None);
         let item=changes.last_mut().unwrap();
         item.before_line=old_type.map(|v|v.line); item.after_line=new_type.map(|v|v.line);
         item.before_offset=old_type.map(|v|v.offset); item.after_offset=new_type.map(|v|v.offset);
@@ -1081,6 +1153,16 @@ fn compare_with_options(before: &str, after: &str, key: &str, ignore_whitespace:
     compare_nodes(&old_doc.root,&new_doc.root,&format!("/{}",xpath_element(&old_doc.root)),&format!("/{}",xpath_element(&new_doc.root)),key,ignore_whitespace,None,&mut changes);
     compare_outside(&old_doc.epilogue,&new_doc.epilogue,"/épilogue()/node()",None,&mut changes);
     detect_cross_parent_moves(&old_doc.root,&new_doc.root,key,ignore_whitespace,&mut changes);
+    changes.sort_by(|left, right| {
+        let left_offset = left.before_offset.or(left.after_offset).unwrap_or(usize::MAX);
+        let right_offset = right.before_offset.or(right.after_offset).unwrap_or(usize::MAX);
+        left_offset
+            .cmp(&right_offset)
+            .then_with(|| left.path.cmp(&right.path))
+            .then_with(|| left.after_path.cmp(&right.after_path))
+            .then_with(|| left.kind.cmp(&right.kind))
+            .then_with(|| left.detail.cmp(&right.detail))
+    });
     fn context(source: &str, offset: usize) -> String {
         let mut lower = offset.saturating_sub(120);
         while !source.is_char_boundary(lower) { lower += 1; }
@@ -1126,6 +1208,7 @@ fn compare_with_options(before: &str, after: &str, key: &str, ignore_whitespace:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     #[test] fn xsi_type_uses_the_bound_uri() {
         let xml = |prefix:&str,uri:&str| format!("<r xmlns:i='http://www.w3.org/2001/XMLSchema-instance' xmlns:{prefix}='{uri}' i:type='{prefix}:T'/>");
         let a=xml("p","urn:a");
@@ -1240,7 +1323,54 @@ mod tests {
         assert_eq!(result.len(), 3);
         assert!(result.iter().any(|change|change["detail"]=="Nom de l’élément"));
         assert!(result.iter().any(|change|change["path"].as_str().is_some_and(|path|path.ends_with("/@x"))));
-        assert!(result.iter().any(|change|change["before"].as_str().is_some_and(|value|value.contains("Text(\"1\")"))));
+        assert!(result.iter().any(|change|change["before"]=="1"));
+        assert!(!result.iter().any(|change|change["before"].as_str().is_some_and(|value|value.contains("Text("))));
+    }
+    #[test] fn identical_unkeyed_siblings_keep_their_positions() {
+        for (old,new,path,before,after) in [
+            ("<r><b/><b/></r>","<r><b x='1'/><b/></r>","/r/b[1]/@x",Value::Null,Value::String("1".into())),
+            ("<r><i>1</i><i>1</i><i>1</i></r>","<r><i>2</i><i>1</i><i>1</i></r>","/r/i[1]/node()",Value::String("1".into()),Value::String("2".into())),
+        ] {
+            let result=changes(old,new);
+            assert_eq!(result.len(),1,"{old} -> {new}: {result:?}");
+            assert_eq!(result[0]["kind"],"modified");
+            assert_eq!(result[0]["path"],path);
+            assert_eq!(result[0]["before"],before);
+            assert_eq!(result[0]["after"],after);
+        }
+    }
+    #[test] fn changes_are_deterministic_and_in_document_order() {
+        let old="<r>\n<a>1</a>\n<b id='x'/><b id='x'/>\n<z>1</z>\n</r>";
+        let new="<r>\n<a>2</a>\n<b id='x'/><b id='x'/>\n<z>2</z>\n</r>";
+        let expected=compare(old,new,"id",true).unwrap();
+        for _ in 0..20 { assert_eq!(compare(old,new,"id",true).unwrap(),expected); }
+        let result:Vec<Value>=serde_json::from_str(&expected).unwrap();
+        assert_eq!(result[0]["path"],"/r/a[1]/node()");
+        assert_eq!(result[1]["path"],"/r/b");
+        assert_eq!(result[2]["path"],"/r/z[1]/node()");
+    }
+    #[test] fn displayed_content_uses_readable_xml_forms() {
+        let text=changes("<r>1</r>","<r>2</r>");
+        assert_eq!(text[0]["before"],"1");
+        assert_eq!(text[0]["after"],"2");
+        let comment=changes("<!--a--><r/>","<!--b--><r/>");
+        assert_eq!(comment[0]["before"],"<!--a-->");
+        assert_eq!(comment[0]["after"],"<!--b-->");
+        let instruction=changes("<?a x?><r/>","<?b y?><r/>");
+        assert_eq!(instruction[0]["before"],"<?a x?>");
+        assert_eq!(instruction[0]["after"],"<?b y?>");
+        let dtd=changes("<!DOCTYPE r [<!ENTITY x '1'>]><r/>","<!DOCTYPE r [<!ENTITY x '2'>]><r/>");
+        assert_eq!(dtd[0]["before"],"<!DOCTYPE r [<!ENTITY x '1'>]>");
+        assert_eq!(dtd[0]["path"],"/doctype()");
+    }
+    #[test] fn checking_xml_reports_doctype_state() {
+        let plain=check_document("<r/>").unwrap();
+        assert!(!plain.has_doctype);
+        assert!(!plain.dtd_incomplete);
+        let external=check_document("<!DOCTYPE r SYSTEM 'urn:x'><r/>").unwrap();
+        assert!(external.has_doctype);
+        assert!(external.dtd_incomplete);
+        assert!(check_document("<r>").is_err());
     }
     #[test] fn element_paths_count_same_name_siblings() {
         let result=changes("<r><a/><b v='1'/></r>", "<r><a/><b v='2'/></r>");
