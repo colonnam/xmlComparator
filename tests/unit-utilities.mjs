@@ -54,4 +54,8 @@ test('merge verification accepts only unselected residual changes', () => {
     () => verifyMergedChanges([selected, retained], [0], []),
     /changement non sélectionné/
   )
+  const spaces = { ...base, path: '/r/node()', detail: 'Texte, commentaire ou ordre du contenu', before: '  | <a> | <c>', after: '<a> |   | <c>' }
+  verifyMergedChanges([base, spaces], [0], [
+    { ...spaces, before: '  | <a> | <b> | <c>', after: '<a> | <b> |   | <c>' }
+  ])
 })

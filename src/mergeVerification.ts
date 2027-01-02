@@ -14,10 +14,18 @@ function valueMatches(actual: string | null, expected: string | null): boolean {
   return expected === null || actual === expected
 }
 
+function nonElementContent(value: string | null): string | null {
+  return value?.split(' | ').filter(part => !/^<Q\{[^}]*\}[^>]+>$|^<[^!/?][^>]*>$/.test(part)).join(' | ') ?? null
+}
+
 function changesMatch(actual: Change, expected: Change): boolean {
   if (actual.kind !== expected.kind || actual.detail !== expected.detail || !pathsMatch(actual, expected)) return false
   if (actual.matched_by !== expected.matched_by) return false
   if (expected.kind === 'moved') return true
+  if (expected.path.endsWith('/node()')) {
+    return valueMatches(nonElementContent(actual.before), nonElementContent(expected.before))
+      && valueMatches(nonElementContent(actual.after), nonElementContent(expected.after))
+  }
   return valueMatches(actual.before, expected.before) && valueMatches(actual.after, expected.after)
 }
 
