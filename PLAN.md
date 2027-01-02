@@ -1,190 +1,105 @@
-# xmlComparator — Application web sur GitHub Pages
+# xmlComparator · Plan de stabilisation web
 
-## Livraison web initiale et suite
+**Reprise après la sixième revue** — les neuf défauts reproduits sont corrigés localement. La fusion signale les conflits entre éléments visibles et exclus. La validation XSD retrouve le chemin du schéma principal et suspend la validation si ce chemin reste ambigu. Le [journal](PLAN_CORRECTIONS.md) détaille les cas et les vérifications. Les tests de régression sont dans [test:review](tests/review.mjs). Poursuivre les contrôles de publication encore ouverts, en particulier Safari, VoiceOver et les mesures sur une seconde machine. Aucun envoi sur GitHub.
 
-La mise en ligne vise la version actuelle et ses limites documentées. Elle permet la comparaison locale de fichiers XML, les vues et exports, les profils, les dossiers, une fusion sélective et la validation XSD 1.0. Les scénarios principaux ont été testés sur des paires de 10 Mo dans Chromium, Firefox et WebKit. Les résultats restent à examiner lorsque des associations sont signalées comme incertaines.
+[Application sur GitHub Pages](https://xmlcomparator.github.io/xmlComparator/) · [Démarrage et tests](README.md) · [Mesures détaillées](benchmarks/RESULTATS.md) · [Ancien plan](https://github.com/xmlComparator/xmlComparator/blob/607c7cf633f936e4dd9b847d24795fb693574b72/PLAN.md)
 
-Les travaux suivants restent au plan après la mise en ligne :
+## 1. Périmètre et état des lieux
 
-- [ ] Ajouter les règles par chemin pour la normalisation des espaces et la comparaison exacte des décimaux, ainsi que les options prévues pour les préfixes, les URI et l’ordre des attributs.
-- [ ] Étendre et vérifier l’association et la fusion des structures complexes. Les opérations ambiguës ou non prises en charge restent bloquées.
-- [ ] Vérifier Safari lui-même et réaliser une revue manuelle avec lecteur d’écran. L’automatisation distante de Safari est actuellement désactivée sur la machine de test.
-- [ ] Compléter les mesures sur d’autres documents et machines, notamment la mémoire et les scénarios complexes.
-- [x] Vérifier la première exécution GitHub Actions réussie et le site Pages publié.
-- [ ] Étendre la prise en charge des DTD, notamment la fusion, le formatage, la validation XSD et les entités contenant du balisage, sans accès aux ressources externes.
+La cible reste **deux XML de 10 000 000 octets chacun**, comparés localement dans le navigateur. Les originaux doivent rester intacts. L’application ne doit transmettre aucun document ni extrait à un serveur. Les profils enregistrent uniquement les réglages. L’application de bureau, la bibliothèque Java et les fichiers de plusieurs gigaoctets restent hors de cette feuille de route.
 
-La version actuelle accepte les XML UTF-8 et les déclarations DOCTYPE avec entités internes textuelles. Les DTD externes et les attributs par défaut ne sont pas évalués. La validation XSD cible XSD 1.0 et ne prend pas encore les documents avec DOCTYPE. La version web ne certifie pas l’égalité de tous les documents XML complexes.
+La révision de référence est `607c7cf`. Les cases incluent les corrections locales contrôlées depuis l’audit. Le [journal de correction](PLAN_CORRECTIONS.md) conserve les preuves avant et après intervention.
 
-**Première livraison** — comparer deux fichiers XML de **10 Mo chacun** dans le navigateur, comprendre les écarts et naviguer entre eux sans bloquer la page.
+- [x] Import UTF-8 par fichier, dépôt ou collage. Exemple intégré, progression et annulation.
+- [x] Comparaison structurelle en Rust et WebAssembly dans un worker. Clés automatiques, manuelles et composées, déplacements, candidats ambigus et certains changements de parent.
+- [x] Vues côte à côte, unifiée et arborescence des différences. Filtres, clavier, extraits sur lignes longues et exports JSON, XML et HTML.
+- [x] Profils locaux, exclusions par nom ou XPath, recherche XPath 3.1, formatage et comparaison récursive de dossiers.
+- [x] Fusion sélective avec prévisualisation d’une copie et validation XSD 1.0 avec dépendances locales.
+- [x] Comparaison des DOCTYPE simples et résolution limitée des entités internes textuelles. Une DTD externe reste non évaluée. La fusion, le formatage et la validation XSD refusent les XML avec DOCTYPE.
+- [x] Construction et publication sur GitHub Pages par [GitHub Actions](.github/workflows/pages.yml).
 
-## 1. Périmètre du lancement
+### Vérifications de l’audit
 
-L'utilisateur ouvre le site, dépose deux XML ou colle leur contenu et lance la comparaison. Il peut distinguer les ajouts, suppressions, modifications et déplacements, puis remonter à la ligne concernée dans chaque fichier. Tout le traitement se fait sur son appareil. Les documents restent en mémoire le temps de la comparaison.
+La reconstruction WebAssembly, la vérification TypeScript et la compilation passent. Le moteur Rust compte 77 tests réussis en incluant la mesure native sur 10 Mo. Les 31 scripts `test:*` passent sur Chromium, Firefox et WebKit. Les 81 scénarios de revue comprennent les cas de fusion masquée, les schémas imbriqués, les sections CDATA, le contrôle des associations dans les deux sens, la recomparaison après fusion, la vérification XSD de la copie fusionnée, les fusions combinées, la conservation des retours chariot et la vérification des chemins XPath. Les sept paires du contrôle commun ont été relues en mode dossier et dans les trois formats d’export.
 
-**Cible de performance** — 10 Mo par fichier, soit 20 Mo de données source pour la paire. Cette taille sert à valider l'expérience de bout en bout, du clic sur « Comparer » à la navigation dans les résultats. Elle ne constitue pas une limite de sélection. Les temps visés en section 7 restent à mesurer.
+Sur Chromium 161 en local, le [catalogue de référence](benchmarks/browser-benchmark.mjs) compte 123 455 produits par fichier. Les cinq essais finaux sont de 1 327, 1 336, 1 330, 1 340 et 1 326 ms après un premier passage à 1 355 ms, médiane **1 330 ms** jusqu’au résultat et aux extraits source. Les 1 235 changements de prix sont vérifiés dans l’export JSON. Sur deux fichiers de 10 Mo avec DOCTYPE, la médiane est de 649 ms jusqu’au résumé des 1 000 changements. Les mesures par scénario et leurs limites sont détaillées dans [benchmarks/RESULTATS.md](benchmarks/RESULTATS.md).
 
-**Priorités** — précision, vitesse, expérience utilisateur, mémoire, confidentialité, facilité d'intégration et de maintenance. Si la comparaison échoue ou est annulée, l'outil préserve les originaux et indique que le résultat est incomplet.
+## 2. P0 · Corriger les résultats trompeurs
 
-Seule l'application web est planifiée. L'application de bureau, la distribution d'une bibliothèque et le traitement de fichiers de plusieurs gigaoctets sont reportés sans échéance.
+Cas reproduits dans Chromium sur la version compilée, avec des documents synthétiques. Pour chaque ligne, ajouter d’abord un test qui reproduit le comportement actuel, puis le faire passer avec la correction. Rejouer aussi les cas dans les deux sens.
 
-## 2. Un exemple qui sert de test d'acceptation
-
-Avant
-
-```xml
-<catalogue>
-  <produit id="A" prix="10"/>
-  <produit id="B" prix="20"/>
-  <produit id="C" prix="30"/>
-</catalogue>
-```
-
-Après
-
-```xml
-<catalogue>
-  <produit id="B" prix="20"/>
-  <produit id="C" prix="30"/>
-  <produit id="A" prix="12"/>
-</catalogue>
-```
-
-**Résultat attendu** — un produit concerné, deux changements. Le produit A passe de la première à la troisième position et son prix passe de 10 à 12. B et C conservent leur ordre relatif. Aucun ajout ni suppression. Le détail indique la clé retenue, les deux positions et le chemin de l'attribut.
-
-Si plusieurs produits portent le même identifiant et qu'aucune autre information ne les distingue, le comparateur affiche les candidats à vérifier. Dès la première version, l'utilisateur peut choisir un autre attribut unique et relancer la comparaison. Les clés composées, par exemple le couple référence et magasin, viendront avec les profils.
-
-## 3. Maquettes de la première version web
-
-### Ouverture
-
-```text
-xmlComparator                                      [Exemple]  [Aide]
-
-  Version de départ                     Nouvelle version
-  ┌───────────────────────────────┐     ┌───────────────────────────────┐
-  │  Déposer un fichier XML       │     │  Déposer un fichier XML       │
-  │  [Choisir]  [Coller du XML]   │     │  [Choisir]  [Coller du XML]   │
-  └───────────────────────────────┘     └───────────────────────────────┘
-  Clé  [Détection automatique ▾]            [Ignorer l'indentation ✓]
-
-  Traitement local sur cet appareil                        [Comparer]
-```
-
-### Relecture du résultat
-
-```text
-catalogue-v1.xml  →  catalogue-v2.xml                  [Exporter en JSON]
-1 élément concerné    ↕ 1 déplacement    ~ 1 modification    ? 0 à vérifier
-
-[Côte à côte]   [Différences seules]    [Filtrer ▾]       [↑] 1 sur 2 [↓]
-─────────────────────────────────────┬──────────────────────────────────────
-  1  <catalogue>                     │  1  <catalogue>
-↕ 2    <produit id="A" prix="10"/>   │     → ligne 4
-  3    <produit id="B" prix="20"/>   │  2    <produit id="B" prix="20"/>
-  4    <produit id="C" prix="30"/>   │  3    <produit id="C" prix="30"/>
-       ← ligne 2                     │↕ 4    <produit id="A" prix="12"/>
-  5  </catalogue>                    │  5  </catalogue>
-─────────────────────────────────────┴──────────────────────────────────────
-~ /catalogue/produit[@id='A']/@prix      10 → 12       [Voir les deux lignes]
-  Association par @id unique dans /catalogue              [Modifier la règle]
-```
-
-Les deux panneaux défilent ensemble. Les flèches et les raccourcis clavier permettent de passer d'un changement au suivant. Chaque déplacement relie ses deux extrémités. Les symboles et libellés complètent les couleurs. Dans une version ultérieure, l'arbre permettra de replier les branches inchangées. La vue unifiée regroupe l'ancien et le nouveau contenu. La vue source reste accessible même si la présentation est réindentée.
-
-## 4. Règles de comparaison
-
-La première version propose la détection automatique des clés, le choix manuel d'un attribut et une option pour ignorer l'indentation entre éléments. Elle conserve les espaces dans le contenu mixte et respecte `xml:space="preserve"`. Les autres réglages du tableau seront ajoutés avec les profils. Le rapport indique les règles actives.
-
-| Sujet | Comportement proposé | Réglage disponible |
+| Suivi | Reproduction et constat | Résultat attendu |
 |---|---|---|
-| Ordre des éléments | Signaler les déplacements | Portée des clés et règles par chemin |
-| Texte et espaces | Préserver le texte, y compris les espaces mixtes et `xml:space="preserve"` | Ignorer l'indentation seule, les retours de ligne ou normaliser les espaces sur les chemins choisis |
-| Attributs | Ignorer leur ordre | Montrer aussi les changements d'ordre dans la vue source |
-| Commentaires | Signaler les changements | Ignorer les commentaires |
-| Espaces de noms | Comparer URI et nom local, ignorer le choix du préfixe | Signaler les préfixes ou ignorer les URI avec avertissement en cas de collision |
-| Balises, attributs et chemins | Tout inclure | Exclure par nom qualifié ou XPath, avec aperçu du nombre de correspondances |
-| Valeurs numériques | Conserver la forme textuelle | Comparer les décimaux exactement sur les chemins choisis, sans convertir les identifiants en nombres |
+| A1 | Reproduit et corrigé. Une insertion après un commentaire produisait aussi un faux changement global `/r/node()`. | Un seul ajout; ordre des commentaires et éléments conservé dans la copie fusionnée. |
+| A2 | Reproduit et corrigé avec instruction de traitement et commentaires ignorés. | Le déplacement de l’instruction reste signalé. |
+| A3 | Reproduit et corrigé pour U+00A0, espaces significatifs, contenu mixte et `xml:space`. | Préserver les caractères hors espaces XML dans comparaison, formatage et fusion. |
+| A4 | Reproduit et corrigé après changement de nom racine. | Les changements du nom, des attributs et du texte enfant sont détaillés. |
 
-Chaque règle indique sa portée. Une exclusion qui retire un champ d'identification doit être signalée avant le calcul. Un XPath non pris en charge produit une erreur explicite. La version et les fonctions XPath disponibles seront documentées et testées. La recherche et les exclusions utiliseront le même moteur de sélection.
+- [x] **A1–A2** — revoir l’ordre relatif des enfants, commentaires et instructions dans [le moteur](wasm/src/lib.rs) (`relevant_content`, `equivalent`, `fingerprint` et `compare_nodes`). Une insertion simple doit rester un seul ajout.
+- [x] **A3** — partager la même définition des espaces d’indentation entre le moteur, le [formatage](src/toolsWorker.ts) et la [fusion](src/mergeWorker.ts). Tester aussi les fins de ligne LF, CRLF et CR avec les positions source d’origine.
+- [x] **A4** — remplacer le retour anticipé silencieux sur changement de racine. Propager une éventuelle comparaison partielle aux dossiers et aux trois exports, y compris sans DTD.
+- [x] **Contrôle commun** — `test:review` vérifie le titre, le détail, les compteurs, les chemins dans les trois exports et le statut du dossier pour A1 à A4. `test:doctype` et `test:directories` couvrent les documents incomplets.
 
-### Comment associer deux éléments
+## 3. P0 · Sécuriser la relecture et la fusion
 
-1. Analyser les deux sources dans un traitement en arrière-plan. Conserver les positions d'origine, le parent, le rang, le nom qualifié et les valeurs nécessaires aux clés.
-2. Appliquer en priorité les clés déclarées, simples ou composées, avec une portée explicite. Contrôler leur présence et leur unicité des deux côtés.
-3. En mode automatique, évaluer les identifiants candidats par groupe d'éléments. Vérifier leur unicité, leur recouvrement entre versions et la cohérence des autres champs. Afficher la raison du choix et permettre de le remplacer.
-4. Regrouper les sous-arbres par empreinte calculée selon le profil actif. Vérifier le contenu avant de conclure à l'égalité. En présence de doublons, conserver les quantités et éviter d'inventer une identité.
-5. Pour les frères associés, rechercher une plus longue sous-suite croissante de leurs anciens rangs dans le nouvel ordre. Une insertion en tête ne doit pas produire une cascade de déplacements. Signaler les cas où plusieurs interprétations sont possibles. Un changement de parent demande une identité fiable au-delà du parent initial.
-6. Comparer les valeurs des éléments associés, même après déplacement. Limiter les recherches par similarité aux groupes plausibles. Si la limite est atteinte, rendre les éléments non résolus visibles avec leur motif.
+Les parcours ci-dessous sont couverts par les tests de comparaison, de dossier et de fusion.
 
-Chaque changement comporte un type, les chemins et positions des deux côtés si disponibles, les valeurs avant et après, la règle utilisée et son éventuelle ambiguïté. Distinguer les compteurs d'éléments et d'opérations. Séparer « identiques selon le profil », « différences », « à vérifier », « annulé », « incomplet » et « erreur ».
+- [x] **B1 · Exclusions et copie.** La fusion refuse les ajouts et suppressions de branches contenant des données exclues. Un attribut exclu sur un ancêtre ne bloque plus une branche indépendante. L’avertissement sur les données des exports reste visible.
+- [x] **B2 · Chemins.** Les positions XPath utilisent les rangs d’origine parmi les éléments de même nom. Lorsque l’exclusion d’un frère peut rendre une clé trompeuse, le rapport emploie le rang. Les chemins source et destination sont testés dans les originaux.
+- [x] **B3 · Filtre et entrées.** Une nouvelle paire réinitialise le filtre. Après repli, charger un exemple ou réutiliser une fusion redonne accès aux entrées et à la commande de comparaison.
+- [x] **B4 · DTD et XPath.** La recherche et les exclusions XPath refusent une DTD non évaluée. La comparaison simple conserve le motif d’incertitude sans télécharger la DTD.
+- [x] **B5 · Statuts.** Le dossier utilise le résumé commun. Une DTD externe identique donne un résultat incomplet avec zéro opération confirmée. Un doublon ambigu reste à vérifier.
 
-## 5. Architecture web
+**Critère de passage** — A1 à B5 couverts par des tests automatisés. L’exemple intégré doit toujours indiquer un produit A concerné, déplacé de 1 à 3, avec son prix passé de 10 à 12, sans ajout ni suppression. Une fusion complète de cet exemple doit produire une copie comparable à la cible sans modifier les originaux.
 
-| Composant | Choix proposé | Rôle |
-|---|---|---|
-| Comparaison XML | Rust compilé en WebAssembly, lecteur quick-xml à évaluer | Analyser les deux documents, indexer les clés et associer les éléments |
-| Traitement en arrière-plan | Web Worker dédié | Lire les fichiers, exécuter le calcul, signaler la progression et permettre l'annulation |
-| Interface | React et TypeScript | Synchroniser les vues, afficher les changements et naviguer au clavier |
-| Affichage | Liste virtualisée et extraits à la demande | Limiter le rendu aux lignes visibles, y compris pour un XML compact sur une seule ligne |
-| Hébergement | GitHub Pages et GitHub Actions | Construire et servir les fichiers statiques de l'application |
+## 4. P1 · Valider une version web stable
 
-**Mémoire.** Conserver les sources et un index compact dans le worker. Transmettre à l'interface les compteurs et les extraits nécessaires à l'affichage. Libérer les données à la fermeture de la comparaison ou lors du remplacement des fichiers. Mesurer le pic de mémoire pendant plusieurs comparaisons successives. Aucun index sur disque prévu.
+Commencer les tests automatiques dès les premières corrections. Les contrôles suivants conditionnent la recommandation de publier une version stable dans le périmètre actuel.
 
-**Confidentialité.** Fournir tous les composants depuis le site, sans télémétrie de contenu. Ne pas envoyer les XML à un serveur. Bloquer les références externes et afficher les données XML comme du texte. Signaler les constructions non prises en charge. Les profils enregistrés ultérieurement contiendront les réglages seuls.
+### Contrôles de publication
 
-**Publication.** Tester la version de production sous le chemin `/xmlComparator/`, notamment le chargement du worker et du module WASM après actualisation. Prévoir un contrôle automatisé avant le déploiement. Seuls les fichiers statiques compilés et les exemples synthétiques destinés au site seront publiés. La publication sur GitHub fait l'objet d'une étape distincte.
+- [ ] **C1 · Couverture.** Le workflow découvre automatiquement les 31 scripts `test:*`. Les exécutions locales sont faites. Il reste à observer une exécution réelle sur GitHub Actions lors de la prochaine publication autorisée.
+- [ ] **C2 · Navigateurs.** Rejouer les parcours principaux dans Chromium, Firefox et WebKit. Vérifier dans Safari lui-même le dépôt, les dossiers, la navigation, le téléchargement des trois rapports et la validation XSD locale. Consigner versions, machine et anomalies.
+- [ ] **C3 · Accessibilité.** Compléter les tests automatiques par une relecture au clavier et avec VoiceOver. Vérifier l’annonce de la progression, de l’annulation, des erreurs, de la différence sélectionnée, des candidats et des refus de fusion. Vérifier le zoom à 200 % et les écrans étroits.
+- [ ] **C4 · Confidentialité et livraison.** Le contrôle local avec un marqueur synthétique a réussi sur les trois moteurs pour XML, DTD, XPath, XSD, fusion, exports et annulation. Voir le journal de la sixième revue. Après publication, ouvrir le site sous `/xmlComparator/`, actualiser et vérifier l’exemple, un export et le DOCTYPE sur des données synthétiques.
 
-### Structure de dépôt envisagée
+### Performance sur 10 Mo par fichier
 
-```text
-xmlComparator/
-├── PLAN.md
-├── src/                Interface web et Web Worker
-├── wasm/               Comparateur Rust interne à l'application
-├── tests/              Scénarios fonctionnels et résultats attendus
-├── benchmarks/         Générateur de paires de 10 Mo et mesures
-└── .github/workflows/  Tests et déploiement Pages
-```
+Les seuils reprennent les objectifs du plan initial. Mesurer sur une version de production avec un premier démarrage séparé, puis cinq passages par scénario. Indiquer machine, navigateur, nombre de nœuds, profil, médiane et étendue. Publier les résultats dans [RESULTATS.md](benchmarks/RESULTATS.md).
 
-## 6. Feuille de route web
-
-| Étape | Fonctionnalités | Critère de passage |
-|---|---|---|
-| 0.1 · Première version utilisable | Sélection, dépôt ou collage de deux XML, vue côte à côte, quatre types de changements, clés automatiques ou manuelles, progression, annulation et export JSON | Reproduire le cas du catalogue, afficher les erreurs et ambiguïtés, réussir les tests de 10 Mo de la section 7 et vérifier la version statique sous le chemin Pages. |
-| 0.2 · Relecture | Vues unifiée et arborescente, formatage, recherche XPath, profils, clés composées, règles d'exclusion et exports XML et HTML | Conserver la sélection au changement de vue. Rejouer un profil avec le même résultat et retrouver les mêmes opérations dans les trois exports. |
-| 0.3 · Dossiers | Comparaison récursive de deux dossiers par chemin relatif | Identifier les fichiers ajoutés, supprimés, modifiés ou illisibles. Traiter les paires successivement et ouvrir leur détail. |
-| 0.4 · Fusion et XSD | Appliquer une sélection de changements dans une nouvelle copie, prévisualiser et valider avec un schéma local | Préserver les originaux, bloquer les associations ambiguës et distinguer les erreurs de syntaxe des erreurs XSD. |
-| 1.0 · Version web stable | Documentation, exemples, accessibilité et publication des résultats de performance | Rejouer les tests sur les navigateurs de référence et documenter les limites observées. |
-
-## 7. Comment valider la fluidité sur 10 Mo
-
-Générer des paires reproductibles de **10 000 000 octets par fichier** avec des changements connus à l'avance. Utiliser aussi de petits exemples lisibles pour vérifier chaque règle. Les fichiers de charge sont créés à la demande hors du site publié.
-
-| Scénario | Résultat attendu |
+| Mesure à valider | Critère de réussite |
 |---|---|
-| Documents identiques | Aucun changement après analyse complète |
-| Catalogue avec identifiants uniques et 1 % des prix modifiés | Retrouver exactement les prix modifiés avec les anciennes et nouvelles valeurs |
-| Insertion en tête et déplacement d'un produit modifié | Un ajout, un déplacement et une modification sans déplacement artificiel des autres produits |
-| Identifiants dupliqués et groupes sans clé | Signaler les associations incertaines et ne pas inventer de déplacement |
-| XML sur une seule ligne et nombreux petits éléments | Naviguer jusqu'au dernier changement sans afficher tout le document à la fois |
-| Erreur de syntaxe en fin de fichier | Indiquer la source et la position de l'erreur sans conclure à l'égalité |
-| Annulation puis nouvelle comparaison | Ne conserver ni les résultats ni les tâches de la comparaison annulée |
+| Comparaison de référence | Médiane ≤ 2 s du clic aux compteurs définitifs et aux deux extraits navigables. Les 1 235 prix attendus et leurs valeurs sont exacts. |
+| Navigation | Sur 100 sélections, 95 % affichent les deux bons extraits en ≤ 100 ms. Inclure un XML sur une seule ligne. |
+| Annulation | Retour des commandes en moins de 1 s pendant la lecture, le calcul et la préparation des extraits. Aucun résultat tardif après relance. |
+| Cas limites | Vérifier les documents identiques, les doublons, les déplacements, une erreur en fin de fichier et les entités internes. Mesurer séparément le coût des clés composées, de XPath, de la fusion et du XSD. |
 
-**Objectifs proposés pour la première version, à mesurer.** Sur le catalogue de référence avec 1 % de prix modifiés, viser une médiane de **2 secondes maximum** entre le clic et le premier écran navigable avec les compteurs définitifs. Viser **100 ms maximum** pour passer au changement suivant dans 95 % des navigations et **moins d'une seconde** pour annuler. Rapporter séparément les résultats des cas complexes. Aucun gain de temps ne justifie de masquer une différence.
+- [ ] **C5 · Mesures de bout en bout.** Le catalogue et la navigation attendent les bons extraits. Sur le M3 Max, la médiane du catalogue est de 1 330 ms, le 95ᵉ centile de navigation était de 67,5 ms lors de la campagne précédente. Rejouer les scénarios sur une seconde machine moins puissante et compléter les mesures de charge Firefox et WebKit.
+- [ ] **C6 · Mémoire et gros résultats.** La campagne précédente incluait cinq comparaisons, l’arbre, les trois exports et le remplacement des sources. Le pic RSS de 2 100,2 Mio inclut tout le navigateur. Mesurer sur la seconde machine avant de fixer un budget.
+- [ ] **C7 · Optimisations guidées par les mesures.** Examiner le double calcul lors d’une exclusion XPath dans [compareWithRules.ts](src/compareWithRules.ts), la reconstruction de l’arbre, les filtrages répétés et la génération des rapports sur le fil de l’interface. Si nécessaire, ne transmettre que les pages utiles depuis le worker et y préparer les exports. Comparer les temps et le contenu avant et après chaque optimisation.
 
-**Protocole.** Tester la version de production sur Chromium, Firefox et Safari. Documenter la machine, le navigateur, le nombre de nœuds et le profil. Mesurer le premier lancement séparément, puis cinq comparaisons par scénario et cent navigations sur le catalogue. Consigner médiane, étendue, délai de navigation au 95e centile, délai d'annulation et pic mémoire quand il est mesurable. Vérifier l'absence de requêtes contenant les documents et reproduire les tests après plusieurs chargements.
+**Décision de publication** — valider A et B, documenter les résultats C et les éventuelles limites restantes, mettre à jour le README, puis vérifier le déploiement. Maintenir les refus explicites pour toute construction non prise en charge. Les fonctionnalités ci-dessous peuvent être livrées séparément.
 
-## 8. Premier parcours à réaliser
+## 5. P2 · Compléter les fonctions existantes
 
-1. Ouvrir l'exemple du catalogue et afficher le déplacement de A ainsi que le changement de prix.
-2. Rejouer le même parcours avec deux fichiers locaux, puis avec la paire de 10 Mo.
-3. Vérifier la navigation, l'annulation, les erreurs, les résultats attendus et les temps de réponse dans la version destinée à Pages.
-4. Ajuster le calcul ou le rendu selon les mesures avant d'ajouter les vues et les fonctions avancées.
+Ordre proposé après stabilisation, avec priorité aux documents contenant un DOCTYPE.
 
-### Références techniques
+| Lot | Travail restant | Exemple de validation |
+|---|---|---|
+| D1 · DOCTYPE | Annoncer les opérations indisponibles dès le chargement. Autoriser progressivement le formatage, la fusion et le XSD pour les déclarations simples, puis pour les entités internes maîtrisées. | Après formatage ou fusion, relire la copie et vérifier la déclaration, les références et les valeurs. Une DTD externe non fournie reste non évaluée. |
+| D2 · Règles par chemin | Choisir le traitement des espaces, retours de ligne et décimaux exacts par chemin. Conserver les réglages dans les profils et les rapports. | `10.00` et `10` sont équivalents sur le prix configuré. Les identifiants `001` et `1` restent distincts. Aucune perte de précision sur les grandes valeurs. |
+| D3 · Noms et attributs | Ajouter les options de comparaison des préfixes, des URI et de l’ordre des attributs. Prévisualiser les exclusions par nom et prévenir si une clé automatique disparaît. | Un changement de préfixe seul reste ignoré par défaut. Ignorer les URI doit signaler toute collision de noms locaux. |
+| D4 · Association | Définir une clé par chemin et sa portée. Montrer les clés candidates, leur unicité et le recouvrement entre versions. Signaler les interprétations concurrentes d’un déplacement. | Quand `id` change mais que `code` reste stable, expliquer le choix actuel d’ajout et suppression et permettre de relancer sur `code`. Un doublon non résolu reste à vérifier. |
+| D5 · Fusion complexe | Gérer les déplacements imbriqués, les repères déplacés et les sélections interdépendantes. Présenter les conflits avant de produire la copie. | Une sélection partielle conserve les valeurs de départ pour les changements non retenus. Une sélection complète prise en charge rejoint la cible. Refuser toute insertion ambiguë. |
+| D6 · Relecture | Relier la recherche XPath aux lignes source, paginer au-delà des 100 premiers résultats, ouvrir la branche sélectionnée et proposer l’affichage des branches inchangées à la demande. | Atteindre le 101ᵉ résultat, passer d’une vue à l’autre et retrouver le bon nœud sans afficher tout le document. |
+| D7 · Aide | Expliquer les règles actives, les limites UTF-8 et XSD 1.0, les erreurs, les raccourcis et les données incluses dans un export. | Depuis le résultat, comprendre quelle règle a associé deux éléments et comment la modifier. |
 
-- [GitHub Pages et hébergement statique](https://docs.github.com/fr/pages/getting-started-with-github-pages/what-is-github-pages)
-- [Compilation de Rust vers WebAssembly](https://developer.mozilla.org/en-US/docs/WebAssembly/Guides/Rust_to_Wasm)
-- [Web Workers](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API)
-- [Sélection de dossiers](https://developer.mozilla.org/en-US/docs/Web/API/HTMLInputElement/webkitdirectory)
-- [Espaces de noms XML, recommandation du W3C](https://www.w3.org/TR/xml-names/)
+Pour chaque nouvelle règle, tester sa désactivation, le rechargement d’un ancien profil, la comparaison en dossier et la cohérence des trois formats d’export. Conserver les réglages actuels par défaut.
+
+## 6. À étudier séparément
+
+- **DTD avancées** — évaluer les attributs par défaut, entités paramètres et entités contenant du balisage. Étudier les DTD fournies localement, sans téléchargement automatique. Conserver des limites de taille, de profondeur et de travail.
+- **Autres encodages et XSD 1.1** — décider à partir de cas d’usage réels. D’ici là, afficher les limites actuelles.
+- **Dossiers** — évaluer l’intérêt d’un rapport global exportable et de filtres par statut après harmonisation des compteurs.
+
+**Point de reprise** — voir [le journal de correction local](PLAN_CORRECTIONS.md). Aucune évolution D ni publication ne fait partie de cette stabilisation.

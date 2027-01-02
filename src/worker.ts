@@ -1,6 +1,6 @@
 import init from '../wasm/pkg/xml_comparator'
 import { compareWithRules } from './compareWithRules'
-import { readSource } from './readXml'
+import { readSource, utf8BomBytes } from './readXml'
 
 type Checkpoint = { byte: number; char: number }
 type DocumentIndex = { text: string; starts: number[]; checkpoints: Checkpoint[] }
@@ -25,7 +25,10 @@ function indexDocument(text: string): DocumentIndex {
   let byte = 0, nextCheckpoint = 4096
   for (let i = 0; i < text.length;) {
     if (i >= nextCheckpoint) { checkpoints.push({byte,char:i}); nextCheckpoint = i + 4096 }
-    if (text.charCodeAt(i) === 10) starts.push(i + 1)
+    if (text.charCodeAt(i) === 13) {
+      starts.push(i + (text.charCodeAt(i + 1) === 10 ? 2 : 1))
+      if (text.charCodeAt(i + 1) === 10) { i += 1; byte += 1 }
+    } else if (text.charCodeAt(i) === 10) starts.push(i + 1)
     const [width, units] = utf8Width(text, i)
     byte += width; i += units
   }
@@ -96,10 +99,19 @@ self.onmessage = async (event: MessageEvent) => {
     const { before, after, key, ignoreWhitespace, exclusions } = event.data
     progress('Lecture de la version de départ…')
     const a = await readSource(before)
+    const aBomBytes=await utf8BomBytes(before)
     progress('Lecture de la nouvelle version…')
     const b = await readSource(after)
+    const bBomBytes=await utf8BomBytes(after)
     progress('Analyse et comparaison des documents…')
-    const {changes,counts} = await compareWithRules(a, b, key, ignoreWhitespace, exclusions)
+    const compared = await compareWithRules(a, b, key, ignoreWhitespace, exclusions)
+    const changes=compared.changes.map(change=>({...change,
+      ...(aBomBytes===null || change.before_offset==null ? {} : {before_file_offset:change.before_offset+aBomBytes}),
+      ...(bBomBytes===null || change.after_offset==null ? {} : {after_file_offset:change.after_offset+bBomBytes}),
+      before_candidates:change.before_candidates?.map(candidate=>({...candidate,...(aBomBytes===null ? {} : {file_offset:candidate.offset+aBomBytes})})),
+      after_candidates:change.after_candidates?.map(candidate=>({...candidate,...(bBomBytes===null ? {} : {file_offset:candidate.offset+bBomBytes})}))
+    }))
+    const {counts}=compared
     progress('Préparation des extraits…')
     documents = [indexDocument(a), indexDocument(b)]
     self.postMessage({ type: 'complete', changes, counts, lineCounts: documents.map(d => d.starts.length) })

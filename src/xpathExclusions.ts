@@ -1,13 +1,55 @@
-import { parseXmlDocument } from 'slimdom'
+import { parseXmlDocument, type Document, type Element, type Node } from 'slimdom'
 import { evaluateXPathToNodes } from 'fontoxpath'
 
-type Target = { path: number[]; attribute: string | null }
+export type Target = { path: number[]; attribute: string | null }
+
+// XPath sees one nonempty text node per run of text and CDATA. Preserve
+// the original nodes for serialization and the identity of excluded elements.
+export function withXPathText<T>(document: Document, evaluate:()=>T):T {
+  const restore:Array<()=>void>=[]
+  function visit(parent:Element) {
+    for(let node=parent.firstChild;node;) {
+      if(node.nodeType===1) visit(node as Element)
+      if(node.nodeType!==4) { node=node.nextSibling; continue }
+      let first=node
+      while(first.previousSibling?.nodeType===3) first=first.previousSibling
+      const run:Node[]=[]
+      node=first
+      while(node && (node.nodeType===3 || node.nodeType===4)) {
+        run.push(node)
+        node=node.nextSibling
+      }
+      const next=node
+      const value=run.map(n=>n.nodeValue).join('')
+      const text=value ? parent.ownerDocument.createTextNode(value) : null
+      for(const child of run) parent.removeChild(child)
+      if(text) parent.insertBefore(text,next)
+      restore.push(()=>{
+        if(text) parent.removeChild(text)
+        for(const child of run) parent.insertBefore(child,next)
+      })
+    }
+  }
+  try {
+    visit(document.documentElement)
+    return evaluate()
+  } finally {
+    for(const undo of restore.reverse()) undo()
+  }
+}
+
+export function excludedNodes(document: Document, expression: string) {
+  return withXPathText(document,()=>evaluateXPathToNodes(expression,document as any,null,null,{
+    namespaceResolver:(prefix:string)=>document.documentElement?.lookupNamespaceURI(prefix) ?? null
+  }))
+}
 
 export function xpathTargets(xml:string, expression:string): Target[] {
   const document=parseXmlDocument(xml)
-  const nodes=evaluateXPathToNodes(expression,document as any,null,null,{
-    namespaceResolver:(prefix:string)=>document.documentElement?.lookupNamespaceURI(prefix) ?? null
-  })
+  return exclusionTargets(excludedNodes(document,expression))
+}
+
+export function exclusionTargets(nodes: ReturnType<typeof excludedNodes>): Target[] {
   const indexes=new WeakMap<object,number>()
   const parentsIndexed=new WeakSet<object>()
   const paths=new WeakMap<object,number[]>()

@@ -16,12 +16,18 @@ old+=pad+'</catalogue>';fresh+=pad+'</catalogue>'
 assert.equal(Buffer.byteLength(old),10_000_000)
 await page.locator('input[type=file]').nth(0).setInputFiles({name:'avant.xml',mimeType:'application/xml',buffer:Buffer.from(old)})
 await page.locator('input[type=file]').nth(1).setInputFiles({name:'apres.xml',mimeType:'application/xml',buffer:Buffer.from(fresh)})
-let durations=[]
-for (let run=0;run<5;run++) {
+let first_ms, durations=[]
+for (let run=0;run<=5;run++) {
  const start=performance.now()
  await page.getByRole('button',{name:'Comparer les fichiers'}).click()
  await page.getByRole('heading',{name:`${Math.ceil(n/100)} différences détectées`}).waitFor({timeout:60000})
- durations.push(Math.round(performance.now()-start))
+  await page.waitForFunction(()=>{
+    const lines=[...document.querySelectorAll('.source-column .source-line.highlighted code')]
+    return lines.length===2 && lines[0].textContent.includes('id="0000000"') && lines[1].textContent.includes('id="0000000"')
+  })
+ const elapsed=Math.round(performance.now()-start)
+ if(run===0) first_ms=elapsed
+ else durations.push(elapsed)
 }
 const downloadPromise = page.waitForEvent('download')
 await page.getByRole('button',{name: /Exporter JSON/}).click()
@@ -43,5 +49,5 @@ for (const change of report.changes) {
 assert.equal(seen.size, Math.ceil(n/100))
 const base = process.env.BASE_URL ?? 'http://127.0.0.1:4173/'
 assert(requests.every(url=>url.startsWith(base) || url.startsWith(`blob:${base}`)))
-console.log(JSON.stringify({n,modifications:Math.ceil(n/100),taille:10_000_000,durations_ms:durations,network_requests:requests},null,2))
+console.log(JSON.stringify({n,modifications:Math.ceil(n/100),taille:10_000_000,first_ms,durations_ms:durations,network_requests:requests},null,2))
 await browser.close()

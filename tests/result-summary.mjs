@@ -42,6 +42,18 @@ try {
       review: x.querySelector('resume > casAVerifier')?.textContent, html: h.querySelector('body > p')?.textContent }
   }, { xml, html })
   assert.deepEqual(parsed, { elements: '1', operations: '1', review: '1', html: '1 élément identifié · 1 opération confirmée · 1 cas à vérifier' })
+  await page.getByText('Règles d’exclusion').click()
+  await page.getByLabel('Attributs à ignorer').fill('secret')
+  await compare('<r secret="TEST_CONFIDENTIEL" v="1"/>','<r secret="TEST_CONFIDENTIEL" v="2"/>','1 différence détectée','1 élément identifié · 1 opération confirmée · 0 cas à vérifier')
+  const withContexts=[JSON.parse(await download('JSON')),await download('XML'),await download('HTML')]
+  assert(withContexts.some(value=>JSON.stringify(value).includes('TEST_CONFIDENTIEL')))
+  await page.getByLabel('Sans extraits source').check()
+  const withoutContexts=[JSON.parse(await download('JSON')),await download('XML'),await download('HTML')]
+  assert(withoutContexts.every(value=>!JSON.stringify(value).includes('TEST_CONFIDENTIEL')))
+  assert.equal(withoutContexts[0].changes[0].path,'/r/@v')
+  assert.equal(withoutContexts[0].changes[0].before,'1')
+  assert.equal(withoutContexts[0].changes[0].after,'2')
+  assert.deepEqual(withoutContexts[0].summary,{elements:1,operations:1,toReview:0})
   await compare("<r><x id='a' v='1'/><x id='a' v='2'/></r>", "<r><x id='a' v='3'/><x id='a' v='4'/></r>", 'Comparaison à vérifier', '0 élément identifié · 0 opération confirmée · 1 cas à vérifier')
   await compare("<r><bad><x id='a' v='1'/><x id='a' v='2'/></bad><noKey><z>1</z><z>2</z></noKey></r>", "<r><bad><x id='a' v='3'/><x id='a' v='4'/></bad><noKey><z>3</z><z>4</z></noKey></r>", 'Comparaison à vérifier', '0 élément identifié · 0 opération confirmée · 2 cas à vérifier')
   assert.match(await page.locator('.counts').textContent(), /2 À vérifier/)

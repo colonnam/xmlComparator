@@ -50,15 +50,22 @@ self.onmessage=async (event:MessageEvent<Input>)=>{
   const xml=await readSource(source)
   compare_xml(xml,xml,'',true,'{}')
   if(xml.includes('<!DOCTYPE') && parseXmlDocument(xml).doctype) throw new Error('Validation XSD indisponible pour un document avec DOCTYPE.')
-  const mainPath='schemas/'+safePath(schema.name)
+  const basename=safePath(schema.name)
   const main=await readSource(schema)
-  const files=new Map<string,string>([[mainPath,main]])
+  const files=new Map<string,string>()
   for(const {file,path} of extras) {
     const name='schemas/'+safePath(path)
     const contents=await readSource(file)
     if(files.has(name) && files.get(name)!==contents) throw new Error(`Deux schémas portent le même chemin : ${name}`)
     files.set(name,contents)
   }
+  // A file picker exposes only the basename. Recover the actual base URI
+  // from the supplied directory before resolving any relative references.
+  const matches=[...files].filter(([path,text])=>path.endsWith('/'+basename) && text===main)
+  if(matches.length>1) throw new Error('Emplacement ambigu du schéma principal. Sélectionnez un dossier plus précis contenant une seule copie de '+basename+'.')
+  const mainPath=matches[0]?.[0] ?? 'schemas/'+basename
+  if(files.has(mainPath) && files.get(mainPath)!==main) throw new Error(`Deux schémas portent le même chemin : ${mainPath}`)
+  files.set(mainPath,main)
   const visited=new Set<string>()
   const pending=[mainPath]
   while(pending.length) {

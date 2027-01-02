@@ -1,6 +1,7 @@
 import init from '../wasm/pkg/xml_comparator'
 import { compareWithRules } from './compareWithRules'
 import { readSource } from './readXml'
+import { summarizeChanges } from './report'
 
 type Pair = { path: string; left: number | null; right: number | null }
 type Work = { left: File[]; right: File[]; pairs: Pair[]; key: string; ignoreWhitespace: boolean; exclusions: string }
@@ -20,8 +21,9 @@ self.onmessage = async (event: MessageEvent<Work>) => {
           const a=await readSource(left[pair.left])
           const b=await readSource(right[pair.right])
           const {changes,counts}: {changes:Array<{kind:string}>;counts:{before:number;after:number}|null}=await compareWithRules(a,b,key,ignoreWhitespace,exclusions)
-          status=changes.some(change=>change.kind==='uncertain') ? 'review' : changes.length ? 'changed' : 'same'
-          detail=`${changes.length} différence${changes.length===1?'':'s'}` + (counts ? ` · XPath ${counts.before} / ${counts.after}` : '')
+          const summary=summarizeChanges(changes as any)
+          status=summary.incomplete ? 'incomplete' : summary.toReview ? 'review' : summary.operations ? 'changed' : 'same'
+          detail=summary.incomplete ? `${summary.operations} opération${summary.operations===1?'':'s'} ${summary.operations===1?'détectée':'détectées'} sous réserve · DTD non évaluée` : `${summary.operations} différence${summary.operations===1?'':'s'}` + (summary.toReview ? ` · ${summary.toReview} à vérifier` : '') + (counts ? ` · XPath ${counts.before} / ${counts.after}` : '')
         } catch (error) {
           status='error'
           detail=error instanceof Error ? error.message : String(error)

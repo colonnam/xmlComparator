@@ -114,3 +114,119 @@ Le scénario est reproductible avec `npm run benchmark:candidates`, et avec `CRO
 ## DOCTYPE et entités textuelles
 
 Sur le même Mac M3 Max, deux fichiers de 10 000 000 octets contenant un DOCTYPE et 100 000 éléments avec une entité interne textuelle ont été comparés cinq fois dans Chromium 161. Les durées du clic au résultat sont de 587, 564, 550, 566 et 566 ms. Les 1 000 modifications attendues ont été vérifiées dans l’export JSON. Le scénario contient du remplissage d’espaces et ne mesure pas tous les types de DTD. Il se reproduit avec `npm run benchmark:doctype`.
+
+## Vérification après corrections P0
+
+Sur la même machine (Mac M3 Max, 36 Go, Chromium 161.0.8219.4), le catalogue de référence contient 123 455 éléments par document, chaque fichier fait 10 000 000 octets, et les 1 235 différences attendues ont été vérifiées dans l’export JSON. Les durées de cinq passages sont 834, 812, 815, 816 et 818 ms, soit une médiane de 816 ms. Cette mesure attend l’apparition du titre et des extraits de la première différence.
+
+## Vérification finale du plan de correction
+
+Mesures refaites sur le Mac M3 Max avec 36 Go, Chromium 161.0.8219.4, Playwright sans interface et le build de production local. Le catalogue contient 123 455 éléments par document et 1 235 changements vérifiés dans les exports. Cinq durées du clic jusqu’au résultat et aux extraits: 1 349, 1 325, 1 338, 1 328 et 1 330 ms; médiane 1 330 ms. Les requêtes observées visaient uniquement `127.0.0.1` et les workers WebAssembly locaux.
+
+Le benchmark sans clé fabrique, pour chaque passage, deux fichiers de 10 000 000 octets, vérifie une seule modification `/r/@v` de 1 à 2 et les deux extraits. Cinq durées (ms), médiane et étendue:
+
+| Enfants | Mode | Durées | Médiane | Min–max |
+|---:|---|---|---:|---:|
+| 10 000 | Sans clé | 330.3, 338.4, 334.7, 843.6, 333.4 | 334.7 | 330.3–843.6 |
+| 20 000 | Sans clé | 844.1, 854.2, 850.0, 847.1, 848.6 | 848.6 | 844.1–854.2 |
+| 40 000 | Sans clé | 851.0, 846.8, 846.9, 846.4, 838.5 | 846.8 | 838.5–851.0 |
+| 80 000 | Sans clé | 847.4, 842.4, 842.9, 844.2, 839.3 | 842.9 | 839.3–847.4 |
+| 40 000 | Clés uniques | 846.2, 852.4, 850.1, 838.8, 851.5 | 850.1 | 838.8–852.4 |
+
+La série 10 000 enfants contient un passage atypique de 843.6 ms; la médiane et l’étendue le montrent. Le seuil supplémentaire de 2 s à 80 000 enfants est respecté sur cette machine.
+
+Cent navigations sur 1 200 différences ont donné 66.6 ms de médiane et 68.7 ms au 95e centile jusqu’aux deux extraits; le maximum est 70.4 ms. L’annulation immédiate a rendu la commande en 27.2 ms et aucun résultat tardif n’est réapparu. Les scénarios de charge de 10 Mo ont aussi validé documents identiques, ajout/déplacement/modification, ambiguïtés, ligne unique avec 1 000 différences (P95 navigation 69 ms), erreur XML proche de la fin et annulation suivie d’une nouvelle comparaison.
+
+Les mesures spécialisées refaites sont: DOCTYPE, 1 000 changements, 644/630/633/633/633 ms; XPath avec 1 234 différences, un essai à 2 824 ms; fusion d’un déplacement entre parents et d’une modification, 1 668/1 573/1 564 ms, copie identique à la cible et empreintes des originaux inchangées; validation XSD locale, 818/815/818 ms, mutation invalide rejetée; 100 000 candidats par côté, 608/603/591/606/602 ms, rapport JSON de 37 860 085 octets; déplacement entre parents et modification, 819/806/816/818/815 ms. Ces cas ont des jeux de données différents et leurs temps ne se comparent pas directement au catalogue.
+
+Une mesure distincte de clé composée `code + shop` utilise deux XML de 10 000 000 octets, 40 000 éléments et une modification de prix. Les cinq passages ont pris 840.9, 842.5, 846.3, 842.0 et 834.5 ms, médiane 842.0 ms. Le chemin avec les deux attributs et les valeurs avant/après ont été vérifiés.
+
+Le benchmark mémoire final comprend cinq comparaisons, l’arborescence, les exports JSON/XML/HTML, puis le remplacement des sources. Sur l’ensemble des processus Chromium, le pic observé est de 2 100.2 Mio de RSS cumulé pendant la comparaison et de 1 408.5 Mio d’empreinte `footprint`. L’arborescence a atteint 1 586.2 Mio RSS; la phase des trois exports, 1 608.1 Mio. Après remplacement, les dernières valeurs relevées étaient 1 377.5 Mio RSS et 572.8 Mio `footprint`. Ces mesures incluent l’ensemble des processus du navigateur, les allocations partagées peuvent être comptées plusieurs fois en RSS, et l’échantillonnage peut manquer des pics brefs. Il ne s’agit pas de la mémoire seule du comparateur.
+
+Les 30 scripts `test:*` ont passé sur Chromium, Firefox et WebKit. R a passé 55 tests avec 1 mesure ignorée; W, V et le build ont réussi. L’annulation synchronisée a été mesurée séparément sur Firefox (31.3/28.6/27.6 ms en lecture/comparaison/extraits) et WebKit (32.1/34.0/25.4 ms); aucun résultat tardif n’est revenu. Sur Chromium, les temps étaient 26.8/39.8/24.4 ms. L’échec temporaire d’un nom de test invalide a rendu le code 1, et le serveur lancé sur le port 4174 a été fermé. Safari réel, VoiceOver et une seconde machine moins puissante n’étaient pas disponibles et restent à vérifier.
+
+Le scénario sur une ligne, avec 100 000 éléments et 1 000 modifications, a pris 608, 616, 616, 616 et 616 ms. Sur 100 navigations, la médiane est de 66,7 ms et le 95e centile de 68 ms jusqu’à la mise à jour des extraits. Dans le scénario distinct à 1 200 modifications, le 95e centile est de 68,4 ms. L’annulation immédiate a pris 26,5 ms et aucun résultat tardif n’est réapparu.
+
+Les mesures incluent les interactions Playwright et sont spécifiques à ce Mac et à ces documents. Elles ne couvrent pas Safari, une seconde machine ni tous les profils. Le relevé mémoire comprend l’ensemble des processus Chromium, avec un maximum de 1 505 Mio mesurés par `footprint` et de 2 090,6 Mio en somme RSS. Après remplacement des fichiers, le dernier relevé `footprint` est 510,5 Mio. Ces sommes ne représentent pas uniquement la mémoire de l’application.
+
+## Après la revue locale de 607c7cf et des corrections en cours
+
+Mac Apple M3 Max, 36 Go, Chromium 161.0.8219.4 sans interface, version de production servie localement. Chaque fichier mesure 10 000 000 octets. Pour chaque série, le premier passage est séparé des cinq suivants. Durées en millisecondes jusqu’au résultat et aux deux extraits.
+
+| Scénario | Premier passage | Cinq mesures | Médiane | Min – max |
+|---|---:|---|---:|---|
+| Catalogue automatique, 123 455 produits | 1 347 | 1 327 / 1 335 / 1 330 / 1 321 / 1 334 | 1 330 | 1 321 – 1 335 |
+| 10 000 enfants sans clé | 346,8 | 335,1 / 329,4 / 328,6 / 341,1 / 356 | 335,1 | 328,6 – 356 |
+| 20 000 enfants sans clé | 847,3 | 844,2 / 850 / 333,7 / 855,9 / 339,2 | 844,2 | 333,7 – 855,9 |
+| 40 000 enfants sans clé | 845,8 | 844,8 / 859,6 / 834,5 / 853,1 / 851,3 | 851,3 | 834,5 – 859,6 |
+| 80 000 enfants sans clé | 851,6 | 843 / 846,7 / 850,8 / 840,1 / 851,5 | 846,7 | 840,1 – 851,5 |
+| 40 000 enfants avec clé | 846,2 | 847,4 / 834,2 / 858,3 / 838,8 / 840,8 | 840,8 | 834,2 – 858,3 |
+
+Le catalogue donne les 1 235 modifications de prix attendues dans le JSON. Pour les cinq autres séries, chaque passage contrôle une seule modification, son chemin `/r/@v`, les valeurs `1` et `2` et les extraits. La dispersion à 20 000 enfants ne permet pas de déduire une progression régulière des temps.
+
+Sur le catalogue distinct de 120 000 éléments et 1 200 écarts, 100 navigations donnent une médiane de 66,7 ms, un 95ᵉ centile de 67,5 ms et un maximum de 68,1 ms. L’annulation prend 31,6 ms sans résultat tardif. Les seuils de 2 s et 100 ms sont respectés dans cet environnement. Les mesures sur une seconde machine restent à faire.
+
+## Après la deuxième revue locale
+
+Sur le même Mac M3 Max de 36 Go, `npm run benchmark:browser` a été rejoué sur le site compilé, seul dans Chromium sans interface, après la fin des tests. Chaque catalogue comporte 123 455 produits et mesure 10 000 000 octets. Le premier passage prend 1 354 ms. Les cinq suivants prennent 1 329, 1 338, 1 328, 1 318 et 1 335 ms, soit une **médiane de 1 329 ms** et une étendue de 1 318 à 1 338 ms. Le rapport JSON contient exactement les 1 235 changements de prix attendus. Les requêtes observées sont locales.
+
+Seul le catalogue a été remesuré pour cette revue. Les autres chiffres ci-dessus proviennent des campagnes précédentes.
+
+## Après la troisième revue locale
+
+Sur le Mac M3 Max de 36 Go, les deux mesures ont été exécutées successivement sur la version compilée dans Chromium 161.0.8219.4. Chaque XML mesure 10 000 000 octets.
+
+| Mesure | Premier passage séparé (ms) | Cinq essais (ms) | Médiane (ms) |
+|---|---:|---|---:|
+| `benchmark:browser` · 123 455 produits | 1 344 | 1 330 / 1 332 / 1 334 / 1 334 / 1 336 | 1 334 |
+| `benchmark:doctype` · 100 000 éléments avec entité interne | Aucun | 688 / 648 / 649 / 649 / 666 | 649 |
+
+Pour le catalogue, le chronomètre attend le résultat et les deux extraits surlignés. Les 1 235 changements de prix ont été vérifiés dans le JSON. Les requêtes observées sont locales. Pour le DOCTYPE, la mesure s’arrête à l’affichage du résumé des 1 000 changements. Les données et les points d’arrêt diffèrent, ces temps ne permettent donc pas d’isoler le coût du DOCTYPE. Les autres mesures restent celles des campagnes précédentes.
+
+## Après la quatrième revue locale
+
+Sur le Mac M3 Max de 36 Go, Chromium 161.0.8219.4 a exécuté les deux mesures successivement sur la version compilée, après les tests. Les fichiers font 10 000 000 octets chacun.
+
+| Mesure | Premier passage séparé (ms) | Cinq essais (ms) | Médiane (ms) |
+|---|---:|---|---:|
+| `benchmark:browser` · 123 455 produits | 1 381 | 1 314 / 1 319 / 1 320 / 1 334 / 1 329 | 1 320 |
+| `benchmark:doctype` · 100 000 éléments avec entité interne | Aucun | 655 / 629 / 633 / 633 / 633 | 633 |
+
+Le catalogue attend le résultat et les deux extraits surlignés. Les 1 235 changements de prix ont été vérifiés dans le JSON. Les requêtes observées sont locales. Le cas DOCTYPE attend le résumé des 1 000 changements. Les séries utilisent des documents et des points d’arrêt différents. Les chiffres des autres scénarios proviennent des campagnes précédentes.
+
+## Après la cinquième revue locale
+
+Sur le même Mac M3 Max de 36 Go, les mesures Chromium 161.0.8219.4 utilisent deux fichiers de 10 000 000 octets chacun. Les mesures finales ont été effectuées après les tests.
+
+### Fusion d’un déplacement
+
+`npm run benchmark:merge-whitespace` échange les deux premiers des 30 000 éléments. Chaque variante comporte les mêmes identifiants et attributs, avec des espaces en fin de contenu pour atteindre exactement 10 Mo. Les trois essais de chaque variante sont alternés. Le chronomètre inclut le démarrage du worker de fusion et la réception de la copie. Il exclut la comparaison initiale et l’affichage. La copie a été vérifiée caractère par caractère à chaque essai.
+
+| XML | Avant (ms) | Médiane avant | Après (ms) | Médiane après |
+|---|---|---:|---|---:|
+| Compact | 663 / 656 / 658 | 658 ms | 706 / 699 / 701 | 701 ms |
+| Un saut de ligne entre éléments | 2 040 / 2 052 / 2 045 | 2 045 ms | 748 / 771 / 751 | 751 ms |
+
+Le temps médian avec sauts de ligne baisse de 63 %. Le cas compact augmente de 43 ms. Trois essais sur une machine ne suffisent pas à généraliser ces variations.
+
+### Comparaisons
+
+| Mesure | Premier passage séparé (ms) | Cinq essais (ms) | Médiane (ms) |
+|---|---:|---|---:|
+| `benchmark:browser` · 123 455 produits | 1 350 | 1 323 / 1 317 / 1 318 / 1 332 / 1 318 | 1 318 |
+| `benchmark:doctype` · 100 000 éléments avec entité interne | Aucun | 686 / 698 / 683 / 666 / 666 | 683 |
+
+La première série attend le résultat et les deux extraits surlignés. Les 1 235 changements de prix ont été vérifiés dans le JSON. Les requêtes observées sont locales. Le cas DOCTYPE attend le résumé des 1 000 changements. Les autres mesures restent celles des campagnes précédentes.
+
+## Après la sixième revue locale
+
+Mac M3 Max, 36 Go, Chromium 161.0.8219.4. Compilation locale basée sur `607c7cf`, corrections incluses. Deux fichiers de 10 000 000 octets chacun. Mesures en série après les tests fonctionnels, avec les mêmes protocoles que pour la cinquième revue.
+
+| Scénario | Premier passage séparé en ms | Essais chronométrés en ms | Médiane en ms |
+|---|---:|---|---:|
+| Catalogue de 123 455 produits, résultat et deux extraits navigables | 1 355 | 1 327 / 1 336 / 1 330 / 1 340 / 1 326 | 1 330 |
+| DOCTYPE et entité interne, résumé de 100 000 éléments | Aucun | 664 / 649 / 649 / 649 / 668 | 649 |
+| Fusion seule de 30 000 éléments compacts | Aucun | 704 / 695 / 686 | 695 |
+| Fusion seule avec un saut de ligne entre éléments | Aucun | 736 / 740 / 760 | 740 |
+
+Les 1 235 modifications du catalogue figurent dans le JSON. Le résumé avec DOCTYPE compte 1 000 modifications. Les six copies fusionnées sont identiques à leur cible. Ces mesures concernent cette machine et ces jeux de données. Les commandes sont `npm run benchmark:browser`, `npm run benchmark:doctype` et `npm run benchmark:merge-whitespace`.

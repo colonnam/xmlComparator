@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './style.css'
-import { renderReport, summarizeChanges, type Candidate, type Change } from './report'
-import { CandidateReview } from './CandidateReview'
+import { type Candidate, type Change } from './report'
+import { ResultsHeading, DifferenceDetail, names } from './Results'
 import { TreeView, UnifiedView } from './DiffViews'
 import { Directories } from './Directories'
 import { XmlTools } from './XmlTools'
@@ -26,7 +26,6 @@ function readProfiles(): Profile[] {
 type Source = { name: string; value: string | File }
 const beforeExample = '<catalogue>\n  <produit id="A" prix="10"/>\n  <produit id="B" prix="20"/>\n  <produit id="C" prix="30"/>\n</catalogue>'
 const afterExample = '<catalogue>\n  <produit id="B" prix="20"/>\n  <produit id="C" prix="30"/>\n  <produit id="A" prix="12"/>\n</catalogue>'
-const names: Record<string,string> = { added: 'Ajout', removed: 'Suppression', modified: 'Modification', moved: 'Déplacement', uncertain: 'À vérifier' }
 
 function App() {
   const [left,setLeft]=useState<Source>({name:'Document de départ',value:''})
@@ -42,6 +41,8 @@ function App() {
   const [showTools,setShowTools]=useState(false)
   const [showXsd,setShowXsd]=useState(false)
   const [showMerge,setShowMerge]=useState(false)
+  const [withoutSourceSnippets,setWithoutSourceSnippets]=useState(false)
+  const [entriesCollapsed,setEntriesCollapsed]=useState(false)
   const [profiles,setProfiles]=useState<Profile[]>(readProfiles)
   const [profileName,setProfileName]=useState('')
   const [profileMessage,setProfileMessage]=useState('')
@@ -53,14 +54,16 @@ function App() {
   const requestId=useRef(0)
   const leftScroll=useRef<HTMLDivElement>(null)
   const rightScroll=useRef<HTMLDivElement>(null)
+  const firstDifference=useRef<HTMLDivElement>(null)
   useEffect(() => () => worker.current?.terminate(), [])
-  const reset = () => { worker.current?.terminate(); worker.current=null; setBusy(false); setProgress(''); setCancelled(false); setChanges(null); setSelected(0); setError(''); setLines({left:[],right:[]}); setLineCounts([0,0]); setLineStart([1,1]); setCandidateFocus(null); setExclusionCounts(null) }
+  const reset = () => { setEntriesCollapsed(false); worker.current?.terminate(); worker.current=null; setBusy(false); setProgress(''); setCancelled(false); setChanges(null); setSelected(0); setError(''); setLines({left:[],right:[]}); setLineCounts([0,0]); setLineStart([1,1]); setCandidateFocus(null); setExclusionCounts(null) }
   const keyParts=key.split('\n').map(s=>s.trim()).filter(Boolean)
   const validKey=keyParts.length>0 && new Set(keyParts).size===keyParts.length && !keyParts.some(k=>ignoredAttributes.split('\n').map(s=>s.trim()).includes(k))
   const rules={ignoreComments,ignoreAttributes:ignoredAttributes.split('\n').map(s=>s.trim()).filter(Boolean),ignoreElements:ignoredElements.split('\n').map(s=>s.trim()).filter(Boolean),ignoreXPath:ignoredXPath.trim()}
   const rulesJson=JSON.stringify(rules)
   const compare=(sourceLeft:Source=left,sourceRight:Source=right,preview=false) => {
     reset();
+    setFilter('all'); setSelected(0)
     if (preview && !rules.ignoreXPath) { setError('Saisissez une expression XPath à prévisualiser.'); return }
     if (!autoKey && !keyParts.length) { setError("Indiquez un attribut identifiant."); return }
     if (!autoKey && new Set(keyParts).size!==keyParts.length) { setError('La clé contient plusieurs fois le même attribut.'); return }
@@ -85,8 +88,7 @@ function App() {
     w.onerror=(event) => { if (worker.current !== w) return; setError(event.message); setBusy(false); w.terminate(); worker.current=null }
     w.postMessage({before:sourceLeft.value,after:sourceRight.value,key:autoKey ? '' : key.trim(),ignoreWhitespace:ignore,exclusions:rulesJson})
   }
-  const summary=useMemo(()=>summarizeChanges(changes ?? []),[changes])
-  const visible=(changes ?? []).filter(c=>filter==='all'||c.kind===filter)
+  const visible=useMemo(()=>filter==='all' ? changes ?? [] : (changes ?? []).filter(c=>c.kind===filter),[changes,filter])
   const current=visible[Math.min(selected, Math.max(0,visible.length-1))]
   useEffect(() => {
     const navigate=(event:KeyboardEvent) => {
@@ -112,10 +114,13 @@ function App() {
       leftFocus:candidateFocus?.side==='left' ? candidateFocus : {line:current?.before_line,offset:current?.before_offset},
       rightFocus:candidateFocus?.side==='right' ? candidateFocus : {line:current?.after_line,offset:current?.after_offset}})
   },[changes,lineStart,current?.before_line,current?.after_line,current?.before_offset,current?.after_offset,candidateFocus])
-  useEffect(() => {
+  const showSourceLines = (change: Change | undefined) => {
     setCandidateFocus(null)
-    if (current) setLineStart([Math.max(1,(current.before_line ?? 1)-5),Math.max(1,(current.after_line ?? 1)-5)])
-  },[current])
+    if (change) setLineStart([Math.max(1,(change.before_line ?? 1)-5),Math.max(1,(change.after_line ?? 1)-5)])
+    leftScroll.current?.scrollTo(0,0)
+    rightScroll.current?.scrollTo(0,0)
+  }
+  useEffect(() => { showSourceLines(current) },[current])
   useEffect(() => {
     if (!candidateFocus || view!=='side') return
     const target=candidateFocus.side==='left' ? leftScroll.current : rightScroll.current
@@ -129,14 +134,13 @@ function App() {
     Math.max(1,Math.min(lineCounts[0],a+delta)),
     Math.max(1,Math.min(lineCounts[1],b+delta))
   ])
-  const exportReport=(format:'json'|'xml'|'html') => {
-    try {
-      const text=renderReport({ options:{key:autoKey ? 'automatique' : key.trim(),ignoreWhitespace:ignore,ignoreComments,ignoreAttributes:rules.ignoreAttributes.join('\n'),ignoreElements:rules.ignoreElements.join('\n'),ignoreXPath:rules.ignoreXPath}, changes:changes ?? [] },format)
-      const mime={json:'application/json',xml:'application/xml',html:'text/html'}[format]
-      const url=URL.createObjectURL(new Blob([text],{type:`${mime};charset=utf-8`}))
-      const a=document.createElement('a'); a.href=url; a.download=`comparaison.${format}`; a.click()
-      setTimeout(()=>URL.revokeObjectURL(url),1000)
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+  const goToFirstDifference=() => {
+    setFilter('all')
+    setSelected(0)
+    setView('side')
+    // Pagination may have moved the window while the first item stayed selected.
+    showSourceLines(changes?.[0])
+    requestAnimationFrame(()=>firstDifference.current?.scrollIntoView({block:'start'}))
   }
   const saveProfile=() => {
     const name=profileName.trim()
@@ -161,23 +165,26 @@ function App() {
     <div className="source-title"><span>{label}</span><span className="source-name">{source.name}</span></div>
     <div className="drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault(); const f=e.dataTransfer.files[0]; if(f){reset();set({name:f.name,value:f})}}}>
       <div className="drop-icon">↥</div><strong>Déposez un fichier XML ici</strong><small>ou sélectionnez un fichier sur votre appareil</small>
-      <label className="file-button">Choisir un fichier<input type="file" aria-label={`Choisir un fichier — ${label}`} accept=".xml,text/xml,application/xml" onChange={e=>{const f=e.target.files?.[0];if(f){reset();set({name:f.name,value:f})}}}/></label>
+      <label className="file-button">Choisir un fichier<input type="file" aria-label={`Choisir un fichier — ${label}`} accept=".xml,text/xml,application/xml" onChange={e=>{const f=e.currentTarget.files?.[0];e.currentTarget.value='';if(f){reset();set({name:f.name,value:f})}}}/></label>
     </div>
     <label className="paste-label">Ou collez votre XML<textarea aria-label={`XML à coller — ${label}`} spellCheck={false} value={typeof source.value==='string'?source.value:''} placeholder="<racine>…</racine>" onChange={e=>{reset();set({name:label,value:e.target.value})}}/></label>
   </section>
   return <main><header><div className="brand"><div className="mark">〈/〉</div><div><strong>xmlComparator</strong><small>COMPARAISON STRUCTURELLE</small></div></div><div className="header-actions"><span className="privacy">● &nbsp;Traitement local</span><button className="secondary" onClick={()=>{reset();setLeft({name:'avant.xml',value:beforeExample});setRight({name:'après.xml',value:afterExample})}}>Charger un exemple</button></div></header>
   <div className="content"><div className="intro"><span className="eyebrow">COMPARAISON XML</span><h1>Voyez ce qui a changé<span>.</span></h1><p>Comparez vos fichiers XML et retrouvez les différences importantes, en toute simplicité.</p></div>
+  <div className={`entry-stack ${entriesCollapsed?'collapsed':''}`}>
+  {changes&&<div className="entry-actions"><button className="secondary" aria-expanded={!entriesCollapsed} onClick={()=>{setEntriesCollapsed(!entriesCollapsed);if(!entriesCollapsed)requestAnimationFrame(()=>firstDifference.current?.scrollIntoView({block:'start'}))}}>{entriesCollapsed?'Afficher les fichiers et réglages':'Replier les entrées'}</button></div>}
+  <div className="entry-content">
   <div className="directory-toggle"><button className="secondary" aria-expanded={showDirectories} onClick={()=>setShowDirectories(!showDirectories)}>{showDirectories ? 'Masquer la comparaison de dossiers' : 'Comparer des dossiers'}</button></div>
   {showDirectories && <Directories keyName={autoKey ? '' : key.trim()} validKey={autoKey || validKey} ignoreWhitespace={ignore} exclusions={rulesJson} onOpen={(a,b)=>{
     const sourceLeft={name:a.name,value:a}, sourceRight={name:b.name,value:b}
     setLeft(sourceLeft); setRight(sourceRight); compare(sourceLeft,sourceRight)
   }}/>}
   <div className="sources">{input(left,setLeft,'Version de départ')}{input(right,setRight,'Nouvelle version')}</div>
+  <div className="settings"><label>Identification <select value={autoKey ? 'auto' : 'manual'} onChange={e=>{reset();setAutoKey(e.target.value==='auto')}}><option value="auto">Automatique</option><option value="manual">Attribut personnalisé</option></select></label>{!autoKey&&<label>Attributs de la clé<textarea rows={2} className="key-input" aria-label="Attribut identifiant" value={key} onChange={e=>{reset();setKey(e.target.value)}} placeholder={'id\ncode'}/></label>}<label className="check"><input type="checkbox" checked={ignore} onChange={e=>{reset();setIgnore(e.target.checked)}}/> Ignorer l’indentation</label><div className="settings-spacer"/>{busy?<button className="secondary" onClick={()=>{reset();setCancelled(true)}}>Annuler</button>:<button className="primary" onClick={()=>compare()}>Comparer les fichiers <span>→</span></button>}</div>
   <div className="directory-toggle"><button className="secondary" aria-expanded={showTools} onClick={()=>setShowTools(!showTools)}>{showTools ? 'Masquer les outils XML' : 'Recherche XPath et formatage'}</button></div>
   {showTools && <XmlTools left={left} right={right} onUse={(side,value)=>{reset();if(side==='left')setLeft({name:'XML formaté',value});else setRight({name:'XML formaté',value})}}/>}
   <div className="directory-toggle"><button className="secondary" aria-expanded={showXsd} onClick={()=>setShowXsd(!showXsd)}>{showXsd ? 'Masquer la validation XSD' : 'Validation XSD'}</button></div>
   {showXsd && <XsdValidation left={left} right={right}/>}
-  <div className="settings"><label>Identification <select value={autoKey ? 'auto' : 'manual'} onChange={e=>{reset();setAutoKey(e.target.value==='auto')}}><option value="auto">Automatique</option><option value="manual">Attribut personnalisé</option></select></label>{!autoKey&&<label>Attributs de la clé<textarea rows={2} className="key-input" aria-label="Attribut identifiant" value={key} onChange={e=>{reset();setKey(e.target.value)}} placeholder={'id\ncode'}/></label>}<label className="check"><input type="checkbox" checked={ignore} onChange={e=>{reset();setIgnore(e.target.checked)}}/> Ignorer l’indentation</label><div className="settings-spacer"/>{busy?<button className="secondary" onClick={()=>{reset();setCancelled(true)}}>Annuler</button>:<button className="primary" onClick={()=>compare()}>Comparer les fichiers <span>→</span></button>}</div>
   <details className="rules">
     <summary>Règles d’exclusion</summary>
     <p>Les noms qualifiés utilisent la forme <code>{'{URI}nom'}</code>. Un nom par ligne. Exclure un identifiant peut modifier les associations.</p>
@@ -197,12 +204,23 @@ function App() {
     <button className="secondary" onClick={deleteProfile} disabled={!profiles.some(p=>p.name===profileName.trim())}>Supprimer</button>
     <span role="status">{profileMessage}</span>
   </section>
+  </div></div>
   {busy&&<div className="notice" role="status">{progress}</div>}
   {cancelled&&<div className="notice" role="status">Traitement annulé. Aucun résultat n’a été produit.</div>}
   {error&&<div className="notice error" role="alert">{error}</div>}
-  {changes&&<section className="results">{exclusionCounts&&<div className="notice">XPath sélectionne {exclusionCounts.before} nœud(s) dans la version de départ et {exclusionCounts.after} dans la nouvelle version.</div>}<div className="notice">Version web initiale. Les commentaires, espaces de noms et contenus mixtes ne sont pas encore comparés intégralement.</div><div className="results-heading"><div><span className="eyebrow">RÉSULTAT DE LA COMPARAISON</span><h2>{summary.incomplete ? 'Comparaison incomplète : DTD non évaluée' : summary.operations ? `${summary.operations} différence${summary.operations>1?'s':''} détectée${summary.operations>1?'s':''}` : summary.toReview ? 'Comparaison à vérifier' : 'Aucune différence selon les règles actives'}</h2><p className="result-summary">{summary.elements} élément{summary.elements>1?'s':''} {summary.incomplete ? `repéré${summary.elements>1?'s':''} sous réserve` : `identifié${summary.elements>1?'s':''}`} · {summary.operations} opération{summary.operations>1?'s':''} {summary.incomplete ? `détectée${summary.operations>1?'s':''} sous réserve` : `confirmée${summary.operations>1?'s':''}`} · {summary.toReview} cas à vérifier</p></div><div className="exports"><button className="secondary" onClick={()=>exportReport('json')}>↓ &nbsp;Exporter JSON</button><button className="secondary" onClick={()=>exportReport('xml')}>↓ &nbsp;Exporter XML</button><button className="secondary" onClick={()=>exportReport('html')}>↓ &nbsp;Exporter HTML</button></div></div>
+  {changes&&<section className="results">{exclusionCounts&&<div className="notice">XPath sélectionne {exclusionCounts.before} nœud(s) dans la version de départ et {exclusionCounts.after} dans la nouvelle version.</div>}
+    <ResultsHeading report={{changes,options:{
+      key:autoKey ? 'automatique' : key.trim(),
+      ignoreWhitespace:ignore,ignoreComments,
+      ignoreAttributes:rules.ignoreAttributes.join('\n'),
+      ignoreElements:rules.ignoreElements.join('\n'),
+      ignoreXPath:rules.ignoreXPath
+    }}} onFirst={goToFirstDifference} onError={setError}
+      withoutSourceSnippets={withoutSourceSnippets} setWithoutSourceSnippets={setWithoutSourceSnippets}/>
   <div className="merge-toggle"><button className="secondary" aria-expanded={showMerge} onClick={()=>setShowMerge(!showMerge)}>{showMerge?'Masquer la fusion':'Fusionner des différences'}</button></div>
-  {showMerge&&<MergePanel left={left} right={right} changes={changes} ignoreComments={ignoreComments} onUse={value=>{reset();setRight({name:'fusion.xml',value});setShowMerge(false)}}/>}
+  {showMerge&&<MergePanel keyName={autoKey ? '' : key.trim()} left={left} right={right} changes={changes} ignoreWhitespace={ignore} ignoreComments={ignoreComments} exclusions={rulesJson} onUse={value=>{reset();setRight({name:'fusion.xml',value});setShowMerge(false)}}/>}
+  {current&&<DifferenceDetail current={current} count={visible.length} selected={selected}
+    onSelect={setSelected} onCandidate={showCandidate} detailRef={firstDifference}/>}
   <nav className="view-tabs" aria-label="Vues de comparaison">
     <button aria-pressed={view==='side'} onClick={()=>setView('side')}>Côte à côte</button>
     <button aria-pressed={view==='unified'} onClick={()=>setView('unified')}>Vue unifiée</button>
@@ -219,8 +237,7 @@ function App() {
   </div>}
   {view==='unified' && <UnifiedView changes={visible} selected={selected} onSelect={setSelected}/>}
   {view==='tree' && <TreeView changes={visible} selected={selected} onSelect={setSelected}/>}
-  <div className="counts">{Object.entries(names).map(([k,v])=><button key={k} aria-pressed={filter===k} className={filter===k?'active':''} onClick={()=>{setFilter(filter===k?'all':k);setSelected(0)}}><b className={k}>{changes.filter(c=>c.kind===k).length}</b> {v}{k!=='uncertain' && changes.filter(c=>c.kind===k).length>1?'s':''}</button>)}</div>
-  {current&&<div className="detail"><div className="detail-bar"><span className={'badge '+current.kind}>{names[current.kind]}</span><div className="nav"><button onClick={()=>setSelected((selected-1+visible.length)%visible.length)} aria-label="Différence précédente">↑</button><span title="Alt + flèche haut ou bas">{selected+1} / {visible.length}</span><button onClick={()=>setSelected((selected+1)%visible.length)} aria-label="Différence suivante">↓</button></div></div><code className="path">{current.path}</code>{current.after_path&&<p>Destination <code>{current.after_path}</code></p>}<p>{current.detail}{current.matched_by ? ` · Association par @${current.matched_by}` : ''}</p>{current.kind==='uncertain' && (current.path==='/doctype()' ? <p>La DTD externe, les entités paramètres ou les attributs par défaut ne sont pas évalués. Aucune ressource externe n’est chargée.</p> : current.before_candidates && current.after_candidates ? <CandidateReview key={`${current.before_offset}-${current.after_offset}-${current.detail}`} before={current.before_candidates} after={current.after_candidates} crossParent={current.detail==='Identifiant non unique entre parents'} onSelect={showCandidate}/> : <p>La liste des candidats n’est pas disponible pour ce cas.</p>)}<div className="values"><div><small>VERSION DE DÉPART {current.before_line ? ` · LIGNE ${current.before_line}` : ''}</small><pre className="context">{current.before_context ?? '—'}</pre><pre>{current.before ?? '—'}</pre></div><div><small>NOUVELLE VERSION {current.after_line ? ` · LIGNE ${current.after_line}` : ''}</small><pre className="context">{current.after_context ?? '—'}</pre><pre>{current.after ?? '—'}</pre></div></div></div>}</section>}
+  <div className="counts">{Object.entries(names).map(([k,v])=><button key={k} aria-pressed={filter===k} className={filter===k?'active':''} onClick={()=>{setFilter(filter===k?'all':k);setSelected(0)}}><b className={k}>{changes.filter(c=>c.kind===k).length}</b> {v}{k!=='uncertain' && changes.filter(c=>c.kind===k).length>1?'s':''}</button>)}</div></section>}
   <footer>Vos fichiers restent sur votre appareil. <span>xmlComparator · Outil de comparaison XML</span></footer></div></main>
 }
 createRoot(document.getElementById('root')!).render(<App/>)

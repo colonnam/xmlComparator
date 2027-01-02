@@ -33,6 +33,11 @@ try {
   const started=performance.now()
   await page.getByRole('button',{name:'Différence suivante'}).click()
   await page.waitForFunction(expected=>document.querySelector('.nav span')?.textContent===expected,`${i} / 1200`)
+  const expectedId=String((i-1)*100).padStart(7,'0')
+  await page.waitForFunction(id=>{
+   const lines=[...document.querySelectorAll('.source-column .source-line.highlighted code')]
+   return lines.length===2 && lines.every(line=>line.textContent.includes(`id="${id}"`))
+  },expectedId)
   samples.push(performance.now()-started)
  }
  const sorted=[...samples].sort((a,b)=>a-b)

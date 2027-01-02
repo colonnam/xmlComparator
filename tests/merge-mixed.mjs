@@ -1,3 +1,4 @@
+import { parseXmlDocument } from 'slimdom'
 import { launchBrowser } from './browser-launch.mjs'
 import assert from 'node:assert/strict'
 const browser=await launchBrowser()
@@ -44,5 +45,19 @@ try {
  await page.locator('.merge-panel [role=alert]').waitFor()
  assert.match(await page.locator('.merge-panel [role=alert]').textContent(),/ajoutés, supprimés, déplacés ou ambigus/)
  assert.equal(await page.getByLabel('Copie fusionnée').count(),0)
+ for (const space of ['\u00a0','&#160;']) {
+   await page.reload()
+   await sources.first().fill('<r xml:space="preserve"> <a/> <b/> </r>')
+   await sources.last().fill('<r xml:space="preserve"> <a/>'+space+'<b/> </r>')
+   await page.getByRole('button',{name:'Comparer les fichiers'}).click()
+   await page.getByRole('heading',{name:'1 différence détectée'}).waitFor()
+   await page.getByRole('button',{name:'Fusionner des différences'}).click()
+   await page.locator('.merge-row input').check()
+   await page.getByRole('button',{name:'Prévisualiser la fusion'}).click()
+   const root=parseXmlDocument(await page.getByLabel('Copie fusionnée').inputValue()).documentElement
+   assert.equal(root.getAttribute('xml:space'),'preserve')
+   assert.equal(root.textContent,' \u00a0 ')
+   assert.equal(root.childNodes[2].data,'\u00a0')
+ }
  console.log('Fusion du texte mixte et protection des changements structurels vérifiées')
 } finally { await browser.close() }

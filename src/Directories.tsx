@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 
 type Pair = { path:string; left:number|null; right:number|null; status:string; detail:string }
 type Props = { keyName:string; validKey:boolean; ignoreWhitespace:boolean; exclusions:string; onOpen:(left:File,right:File)=>void }
-const labels:Record<string,string> = { pending:'En attente', same:'Identique', changed:'Modifié', review:'À vérifier', added:'Ajouté', removed:'Supprimé', error:'Erreur' }
+const labels:Record<string,string> = { pending:'En attente', same:'Identique', changed:'Modifié', review:'À vérifier', incomplete:'Incomplet', added:'Ajouté', removed:'Supprimé', error:'Erreur' }
 
 function indexedFiles(files: File[]): Map<string,number> {
   const result=new Map<string,number>()

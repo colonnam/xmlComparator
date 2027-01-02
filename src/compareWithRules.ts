@@ -5,7 +5,8 @@ export async function compareWithRules(a:string,b:string,key:string,ignoreWhites
   let counts: {before:number; after:number}|null = null
   if(options.ignoreXPath) {
     // Reject unsupported input before creating a DOM or evaluating XPath.
-    compare_xml(a,b,key,ignoreWhitespace,'{}')
+    const checked=JSON.parse(compare_xml(a,b,key,ignoreWhitespace,'{}'))
+    if(checked.some((change:any)=>change.kind==='uncertain' && change.path==='/doctype()')) throw new Error('XPath indisponible : la DTD de ce document n’est pas entièrement évaluée.')
     const {xpathTargets}=await import('./xpathExclusions')
     const beforeTargets=xpathTargets(a,options.ignoreXPath)
     const afterTargets=xpathTargets(b,options.ignoreXPath)

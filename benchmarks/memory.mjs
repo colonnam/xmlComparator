@@ -2,7 +2,7 @@ import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, writeFile, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -89,6 +89,21 @@ try {
     await page.waitForTimeout(1000)
     await sample()
   }
+  phase = 'arborescence'
+  await page.getByRole('button', { name: 'Arborescence des différences', exact: true }).click()
+  await page.locator('.tree-view').waitFor()
+  await page.waitForTimeout(1000); await sample()
+  phase = 'exports'
+  for (const name of ['Exporter JSON', 'Exporter XML', 'Exporter HTML']) {
+    const pending = page.waitForEvent('download')
+    await page.getByRole('button', { name }).click()
+    const download = await pending
+    assert.equal(await download.failure(), null, `${name} a échoué`)
+    const downloadedPath = await download.path()
+    assert(downloadedPath)
+    assert((await stat(downloadedPath)).size > 0, `${name} vide`)
+  }
+  await page.waitForTimeout(1000); await sample()
   phase = 'après remplacement'
   await page.getByRole('button', { name: 'Charger un exemple' }).click()
   assert.equal(await page.locator('.results').count(), 0)
@@ -101,7 +116,7 @@ try {
     const rows = samples.filter(s => s.phase === name)
     return { phase: name, samples: rows.length, peak_mib: +(Math.max(...rows.map(s => s.rss_kib)) / 1024).toFixed(1), last_mib: +(rows.at(-1).rss_kib / 1024).toFixed(1), max_processes: Math.max(...rows.map(s => s.processes)) }
   })
-  assert.equal(phases.length, 7)
+  assert.equal(phases.length, 9)
   const footprints = [...new Set(footprintSamples.map(s => s.phase))].map(name => {
     const rows = footprintSamples.filter(s => s.phase === name)
     return { phase: name, samples: rows.length, peak_mib: +(Math.max(...rows.map(s => s.bytes)) / 1048576).toFixed(1), last_mib: +(rows.at(-1).bytes / 1048576).toFixed(1) }

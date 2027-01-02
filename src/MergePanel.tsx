@@ -1,7 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react'
 import type {Change} from './report'
 type Source={name:string;value:string|File}
-type Props={left:Source;right:Source;changes:Change[];ignoreComments:boolean;onUse:(text:string)=>void}
+type Props={keyName:string;left:Source;right:Source;changes:Change[];ignoreWhitespace:boolean;ignoreComments:boolean;exclusions:string;onUse:(text:string)=>void}
 function supported(c:Change):boolean {
  if(c.kind==='modified' && c.detail==='Commentaire ou instruction hors de la racine') return c.path==='/prologue()/node()' || c.path==='/épilogue()/node()'
  if(c.kind==='added') return c.after_position!==null && c.before_parent_position!==undefined && c.after_parent_position!==undefined
@@ -10,7 +10,7 @@ function supported(c:Change):boolean {
  if(c.kind==='moved') return c.before_position!==null && c.after_position!==null && c.before_parent_position!==undefined && c.after_parent_position!==undefined
  return c.kind==='modified' && (c.detail==='Attribut' || c.path.endsWith('/node()')) && c.before_position!==null && c.after_position!==null
 }
-export function MergePanel({left,right,changes,ignoreComments,onUse}:Props) {
+export function MergePanel({keyName,left,right,changes,ignoreWhitespace,ignoreComments,exclusions,onUse}:Props) {
  const [selected,setSelected]=useState<Set<number>>(new Set())
  const [page,setPage]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState(''),[preview,setPreview]=useState<string|null>(null)
  const worker=useRef<Worker|null>(null)
@@ -25,7 +25,7 @@ export function MergePanel({left,right,changes,ignoreComments,onUse}:Props) {
   const w=new Worker(new URL('./mergeWorker.ts',import.meta.url),{type:'module'});worker.current=w
   w.onmessage=e=>{if(worker.current!==w)return;if(e.data.type==='error')setError(e.data.error);else setPreview(e.data.text);setBusy(false);w.terminate();worker.current=null}
   w.onerror=e=>{if(worker.current!==w)return;setError(e.message);setBusy(false);w.terminate();worker.current=null}
-  w.postMessage({before:left.value,after:right.value,changes,selected:[...selected],ignoreComments})
+  w.postMessage({keyName,before:left.value,after:right.value,changes,selected:[...selected],ignoreWhitespace,ignoreComments,exclusions})
  }
  const download=()=>{
   if(preview===null)return

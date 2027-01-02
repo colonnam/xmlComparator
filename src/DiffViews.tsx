@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
+import { DifferenceValue } from './Results'
 import type { Change } from './report'
 
 const labels: Record<string,string> = { added:'Ajout', removed:'Suppression', modified:'Modification', moved:'Déplacement', uncertain:'À vérifier' }
@@ -7,7 +8,7 @@ type Props = { changes: Change[]; selected: number; onSelect: (index:number)=>vo
 export function UnifiedView({changes, selected, onSelect}: Props) {
   const pageSize=50
   const [page,setPage]=useState(0)
-  useEffect(()=>setPage(Math.floor(selected/pageSize)),[selected])
+  useEffect(()=>setPage(Math.floor(selected/pageSize)),[selected,changes])
   const pages=Math.max(1,Math.ceil(changes.length/pageSize))
   const safePage=Math.min(page,pages-1)
   return <section className="diff-view" aria-label="Vue unifiée des différences">
@@ -17,7 +18,7 @@ export function UnifiedView({changes, selected, onSelect}: Props) {
       const index=safePage*pageSize+offset
       return <button key={index} className={index===selected?'diff-row is-selected':'diff-row'} aria-pressed={index===selected} onClick={()=>onSelect(index)}>
         <span className={'diff-label '+change.kind}>{labels[change.kind] ?? change.kind}</span><code>{change.path}</code>
-        <span className="diff-values"><span>− {change.before ?? '—'}</span><span>+ {change.after ?? '—'}</span></span>
+        <span className="diff-values"><span>− <DifferenceValue value={change.before}/></span><span>+ <DifferenceValue value={change.after}/></span></span>
       </button>
     })}</div>
   </section>

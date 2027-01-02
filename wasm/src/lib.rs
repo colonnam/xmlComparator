@@ -23,6 +23,9 @@ struct Node {
     offset: usize,
     line: usize,
     source_index: usize,
+    same_name_index: usize,
+    has_excluded_namesake: bool,
+    root_has_default_ns: bool,
 }
 impl PartialEq for Node {
     fn eq(&self, other: &Self) -> bool {
@@ -31,6 +34,8 @@ impl PartialEq for Node {
     }
 }
 impl Eq for Node {}
+
+const XSI_TYPE: &str = "{http://www.w3.org/2001/XMLSchema-instance}type";
 
 fn expanded_name(name: &str, namespaces: &HashMap<String, String>, element: bool) -> Result<String, String> {
     let (prefix, local) = match name.split_once(':') {
@@ -54,18 +59,25 @@ fn validate_xml_characters(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_entity_literal(raw:&str)->Result<(),String> {
+// Numeric references become characters in replacement text at declaration
+// time. Named references are resolved only when the entity is used.
+fn entity_declaration(raw: &str) -> Result<EntityDecl, String> {
     use xmlparser::XmlCharExt;
     validate_xml_characters(raw)?;
-    let mut remaining=raw;
+    let normalized = normalized_literal(raw, false);
+    let mut remaining = normalized.as_ref();
+    let mut replacement = String::new();
     while let Some(start)=remaining.find(['&','%']) {
+        replacement.push_str(&remaining[..start]);
         let tail=&remaining[start..];
         let end=tail.find(';').ok_or("Référence incomplète dans une entité DTD")?;
         let name=&tail[1..end];
         if tail.starts_with('&') && name.starts_with('#') {
             let value=quick_xml::escape::unescape(&tail[..=end]).map_err(|e|format!("Référence DTD invalide : {e}"))?;
             validate_xml_characters(&value)?;
+            replacement.push_str(&value);
         } else {
+            replacement.push_str(&tail[..=end]);
             let mut chars=name.chars();
             if !chars.next().is_some_and(|c|c.is_xml_name_start()) || !chars.all(|c|c.is_xml_name()) {
                 return Err("Nom de référence d’entité DTD invalide".into());
@@ -73,22 +85,46 @@ fn validate_entity_literal(raw:&str)->Result<(),String> {
         }
         remaining=&tail[end+1..];
     }
-    Ok(())
+    replacement.push_str(remaining);
+    Ok(if raw.contains('%') { EntityDecl::ParameterReference } else { EntityDecl::Internal(replacement) })
 }
 
-#[derive(Clone, Copy)]
-enum EntityDecl<'a> { Internal(&'a str), External }
+enum EntityDecl { Internal(String), ParameterReference, External }
+
+// Normalize literal whitespace before expanding references. Keep the parser on
+// the original bytes so line numbers and offsets still refer to the input file.
+fn normalized_literal(raw: &str, attribute: bool) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let text = if raw.contains('\r') {
+        Cow::Owned(raw.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(raw)
+    };
+    if attribute && text.contains(['\t','\n']) {
+        Cow::Owned(text.replace(['\t','\n'], " "))
+    } else {
+        text
+    }
+}
 
 // La DTD est locale au document. Les ressources externes ne sont jamais
 // ouvertes. Limiter travail et expansion évite les entités récursives ou explosives.
-fn decode_entities(raw:&str, entities:&HashMap<&str,EntityDecl<'_>>, stack:&mut Vec<String>, work:&mut usize, expanded:&mut usize) -> Result<String,String> {
+fn decode_entities(raw:&str, attribute:bool, entities:&HashMap<&str,EntityDecl>, stack:&mut Vec<String>, work:&mut usize, expanded:&mut usize) -> Result<String,String> {
     const MAX_ENTITY:usize=1024*1024;
     if !stack.is_empty() {
         *work=work.checked_sub(raw.len()).ok_or("Limite de traitement des entités DTD dépassée")?;
         if raw.contains('<') {return Err("Les entités DTD contenant du balisage ne sont pas prises en charge.".into())}
-        if raw.contains('%') {return Err("Les entités paramètres DTD ne sont pas prises en charge.".into())}
     }
-    let mut out=String::new(); let mut remaining=raw;
+    // Literal line endings in declarations were normalized before resolving
+    // character references. A CR produced by &#13; must survive in text.
+    let normalized = if stack.is_empty() {
+        normalized_literal(raw, attribute)
+    } else if attribute && raw.contains(['\t','\n','\r']) {
+        std::borrow::Cow::Owned(raw.replace(['\t','\n','\r'], " "))
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    };
+    let mut out=String::new(); let mut remaining=normalized.as_ref();
     while let Some(start)=remaining.find('&') {
         out.push_str(&remaining[..start]);
         let tail=&remaining[start..];
@@ -100,10 +136,11 @@ fn decode_entities(raw:&str, entities:&HashMap<&str,EntityDecl<'_>>, stack:&mut 
         } else {
             if stack.len()>=16 || stack.iter().any(|entry|entry==name) {return Err(format!("Entité DTD récursive ou trop profonde : {name}"))}
             match entities.get(name) {
+                Some(EntityDecl::ParameterReference) => return Err("Les entités paramètres DTD ne sont pas prises en charge.".into()),
                 Some(EntityDecl::External) => return Err(format!("Entité externe non chargée : {name}")),
                 Some(EntityDecl::Internal(value)) => {
                     stack.push(name.to_string());
-                    let replacement=decode_entities(value,entities,stack,work,expanded)?;
+                    let replacement=decode_entities(value,attribute,entities,stack,work,expanded)?;
                     stack.pop();
                     *expanded=expanded.checked_sub(replacement.len()).ok_or("Limite d’expansion des entités DTD dépassée")?;
                     out.push_str(&replacement);
@@ -120,6 +157,7 @@ fn decode_entities(raw:&str, entities:&HashMap<&str,EntityDecl<'_>>, stack:&mut 
 }
 
 fn append_text(content: &mut Vec<Content>, value: &str) {
+    if value.is_empty() { return; }
     if let Some(Content::Text(last)) = content.last_mut() { last.push_str(value); }
     else { content.push(Content::Text(value.to_string())); }
 }
@@ -157,33 +195,42 @@ struct Document {
 }
 
 fn parse(input: &str) -> Result<Document, String> {
+    let mut dtd_range = None;
     let mut doctype_name: Option<String> = None;
     let mut dtd_incomplete = false;
-    let mut entities:HashMap<&str,EntityDecl<'_>>=HashMap::new();
+    let mut entities:HashMap<&str,EntityDecl>=HashMap::new();
     for token in xmlparser::Tokenizer::from(input) {
         match token.map_err(|error| format!("XML invalide : {error}"))? {
-            xmlparser::Token::DtdStart {name,external_id,..} | xmlparser::Token::EmptyDtd {name,external_id,..} => {
+            xmlparser::Token::ProcessingInstruction {target,..} if target.as_str().eq_ignore_ascii_case("xml") => {
+                return Err("XML invalide : la cible xml est réservée à la déclaration XML.".into());
+            }
+            xmlparser::Token::DtdStart {name,external_id,span} | xmlparser::Token::EmptyDtd {name,external_id,span} => {
+                dtd_range = Some(span.range());
                 doctype_name = Some(name.as_str().to_string());
                 dtd_incomplete |= external_id.is_some();
             }
+            xmlparser::Token::DtdEnd {span} => {
+                dtd_range.as_mut().ok_or("Fin de DTD inattendue")?.end = span.end();
+            }
             xmlparser::Token::EntityDeclaration {name,definition,span} => {
-                if let xmlparser::EntityDefinition::EntityValue(value)=definition {validate_entity_literal(value.as_str())?;}
+                let declaration = match definition {
+                    xmlparser::EntityDefinition::EntityValue(value) => entity_declaration(value.as_str())?,
+                    xmlparser::EntityDefinition::ExternalId(_) => EntityDecl::External,
+                };
                 if span.as_str().trim_start_matches("<!ENTITY").trim_start().starts_with('%') {dtd_incomplete=true;}
                 else {
                     if entities.len()>=4096 {return Err("Trop de déclarations d’entités DTD".into())}
-                    let definition=match definition {
-                        xmlparser::EntityDefinition::EntityValue(value)=>EntityDecl::Internal(value.as_str()),
-                        xmlparser::EntityDefinition::ExternalId(_)=>EntityDecl::External,
-                    };
-                    entities.entry(name.as_str()).or_insert(definition);
+                    entities.entry(name.as_str()).or_insert(declaration);
                 }
             }
             _ => {}
         }
     }
-    let mut reader = Reader::from_str(input);
-    reader.config_mut().trim_text(false);
-    reader.config_mut().check_end_names = true;
+    // xmlparser knows the exact DOCTYPE span, including quoted '>' characters.
+    // Read the surrounding XML separately and retain original source offsets.
+    let prefix_end = dtd_range.as_ref().map_or(input.len(), |range| range.start);
+    let mut reader = Reader::from_str(&input[..prefix_end]);
+    let mut base = 0;
     let mut stack: Vec<Node> = Vec::new();
     let mut scopes: Vec<HashMap<String,String>> = Vec::new();
     let mut root = None;
@@ -192,11 +239,14 @@ fn parse(input: &str) -> Result<Document, String> {
     let mut doctype = None;
     let mut entity_work=8*1024*1024;
     let mut entity_expansion=8*1024*1024;
-    let newlines: Vec<usize> = input.bytes().enumerate().filter_map(|(i,b)| (b == b'\n').then_some(i)).collect();
+    let bytes=input.as_bytes();
+    let newlines: Vec<usize> = bytes.iter().enumerate().filter_map(|(i,&b)|
+        (b==b'\r' || (b==b'\n' && (i==0 || bytes[i-1]!=b'\r'))).then_some(i)
+    ).collect();
     loop {
-        let offset = reader.buffer_position() as usize;
+        let offset = base + reader.buffer_position() as usize;
         let line = newlines.partition_point(|&i| i < offset) + 1;
-        let event = reader.read_event().map_err(|e| format!("XML invalide à l’octet {} : {e}", reader.error_position()))?;
+        let event = reader.read_event().map_err(|e| format!("XML invalide à l’octet {} : {e}", base + reader.error_position() as usize))?;
         match event {
             Event::Start(ref e) | Event::Empty(ref e) => {
                 if stack.len() >= 512 { return Err("Profondeur XML supérieure à 512 éléments".into()); }
@@ -206,7 +256,7 @@ fn parse(input: &str) -> Result<Document, String> {
                     let a = a.map_err(|e| e.to_string())?;
                     let key = std::str::from_utf8(a.key.as_ref()).map_err(|e| e.to_string())?.to_string();
                     let raw=std::str::from_utf8(a.value.as_ref()).map_err(|e|e.to_string())?;
-                    let value=decode_entities(raw,&entities,&mut Vec::new(),&mut entity_work,&mut entity_expansion)?;
+                    let value=decode_entities(raw,true,&entities,&mut Vec::new(),&mut entity_work,&mut entity_expansion)?;
                     validate_xml_characters(&value)?;
                     const XML_URI: &str = "http://www.w3.org/XML/1998/namespace";
                     const XMLNS_URI: &str = "http://www.w3.org/2000/xmlns/";
@@ -231,6 +281,12 @@ fn parse(input: &str) -> Result<Document, String> {
                 let mut attrs = BTreeMap::new();
                 for (key,value) in raw_attrs {
                     let key = expanded_name(&key,&scope,false)?;
+                    // xsi:type is a QName, including when its prefix is inherited.
+                    // Keep unresolved values visible for the separate XSD validator.
+                    let value = if key == XSI_TYPE {
+                        let qname = value.trim_matches([' ', '\t', '\r', '\n']);
+                        expanded_name(qname, &scope, true).unwrap_or(value)
+                    } else { value };
                     if attrs.insert(key, value).is_some() { return Err("Attribut dupliqué".into()); }
                 }
                 let preserve_space = match attrs.get("{http://www.w3.org/XML/1998/namespace}space").map(String::as_str) {
@@ -239,7 +295,9 @@ fn parse(input: &str) -> Result<Document, String> {
                     None => stack.last().map(|n|n.preserve_space).unwrap_or(false)
                 };
                 let source_index=stack.last().map_or(0, |parent|parent.children.len());
-                let node = Node { name, attrs, content:Vec::new(), children: Vec::new(), preserve_space, offset, line, source_index };
+                let root_has_default_ns = stack.first().map_or_else(
+                    || scope.get("").is_some_and(|uri| !uri.is_empty()), |root| root.root_has_default_ns);
+                let node = Node { name, attrs, root_has_default_ns, content:Vec::new(), children: Vec::new(), preserve_space, offset, line, source_index, same_name_index:0, has_excluded_namesake:false };
                 if matches!(event, Event::Empty(_)) {
                     if let Some(parent) = stack.last_mut() { parent.content.push(Content::Child); parent.children.push(node) }
                     else if root.replace(node).is_some() { return Err("Plusieurs éléments racines".into()) }
@@ -253,18 +311,20 @@ fn parse(input: &str) -> Result<Document, String> {
             }
             Event::Text(e) => {
                 let raw=std::str::from_utf8(e.as_ref()).map_err(|e|e.to_string())?;
-                let value=decode_entities(raw,&entities,&mut Vec::new(),&mut entity_work,&mut entity_expansion)?;
+                let value=decode_entities(raw,false,&entities,&mut Vec::new(),&mut entity_work,&mut entity_expansion)?;
                 validate_xml_characters(&value)?;
                 if let Some(node) = stack.last_mut() { append_text(&mut node.content, &value); }
                 else if !value.trim().is_empty() { return Err("Texte hors de la racine".into()); }
             }
             Event::CData(e) => {
                 let value = std::str::from_utf8(e.as_ref()).map_err(|e|e.to_string())?;
-                if let Some(node) = stack.last_mut() { append_text(&mut node.content, value) }
+                let value = normalized_literal(value, false);
+                if let Some(node) = stack.last_mut() { append_text(&mut node.content, &value) }
                 else { return Err("CDATA hors de la racine".into()) }
             }
             Event::Comment(e) => {
                 let value = std::str::from_utf8(e.as_ref()).map_err(|e|e.to_string())?;
+                let value = normalized_literal(value, false);
                 if let Some(node) = stack.last_mut() { node.content.push(Content::Comment(value.to_string())); }
                 else {
                     let entry=Outside {content:Content::Comment(value.to_string()),offset,line};
@@ -272,24 +332,44 @@ fn parse(input: &str) -> Result<Document, String> {
                 }
             }
             Event::PI(e) => {
-                let value=std::str::from_utf8(e.as_ref()).map_err(|e|e.to_string())?;
-                if let Some(node)=stack.last_mut() { node.content.push(Content::ProcessingInstruction(value.to_string())); }
+                // The separator after PITarget is not part of the instruction data.
+                let target=std::str::from_utf8(e.target()).map_err(|e|e.to_string())?;
+                let data=std::str::from_utf8(e.content()).map_err(|e|e.to_string())?
+                    .trim_start_matches([' ', '\t', '\n', '\r']);
+                let value=if data.is_empty() { target.to_owned() }
+                    else { format!("{target} {}",normalized_literal(data,false)) };
+                if let Some(node)=stack.last_mut() { node.content.push(Content::ProcessingInstruction(value)); }
                 else {
-                    let entry=Outside {content:Content::ProcessingInstruction(value.to_string()),offset,line};
+                    let entry=Outside {content:Content::ProcessingInstruction(value),offset,line};
                     if root.is_some() {epilogue.push(entry)} else {prologue.push(entry)}
                 }
             }
-            Event::DocType(e) => {
-                let value=std::str::from_utf8(e.as_ref()).map_err(|e|e.to_string())?;
-                if dtd_has_attlist(value) {dtd_incomplete=true;}
-                doctype=Some(Outside {content:Content::DocType(value.to_string()),offset,line});
-            },
+            Event::Eof if dtd_range.is_some() => {
+                let range = dtd_range.take().unwrap();
+                let value = input[range.start + "<!DOCTYPE".len()..range.end - 1].trim_start();
+                dtd_incomplete |= dtd_has_attlist(value);
+                doctype = Some(Outside {content:Content::DocType(normalized_literal(value, false).into_owned()),offset:range.start,line});
+                base = range.end;
+                reader = Reader::from_str(&input[base..]);
+            }
             Event::Eof => break,
             _ => {}
         }
     }
     if !stack.is_empty() { return Err("Document XML incomplet".into()) }
-    Ok(Document {root:root.ok_or("Document XML vide")?,prologue,epilogue,doctype,dtd_incomplete})
+    let mut root=root.ok_or("Document XML vide")?;
+    assign_sibling_ranks(&mut root);
+    Ok(Document {root,prologue,epilogue,doctype,dtd_incomplete})
+}
+
+fn assign_sibling_ranks(parent: &mut Node) {
+    let mut ranks: HashMap<String, usize> = HashMap::new();
+    for child in &mut parent.children {
+        let rank=ranks.entry(child.name.clone()).or_default();
+        *rank+=1;
+        child.same_name_index=*rank;
+        assign_sibling_ranks(child);
+    }
 }
 
 #[derive(Serialize, Debug)]
@@ -358,12 +438,55 @@ fn change(out: &mut Vec<Change>, kind: &str, path: String, before: Option<String
         destination_before_parent_offset: None, source_after_parent_offset: None });
 }
 
+fn xml_whitespace_only(text: &str) -> bool {
+    text.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
+}
+
 fn relevant_content(node: &Node, ignore_ws: bool) -> impl Iterator<Item = &Content> {
-    let mixed = node.content.iter().any(|c| matches!(c, Content::Text(t) if !t.trim().is_empty()));
+    // A preserved whitespace-only text node has a position relative to children.
+    let mixed = node.content.iter().any(|c| matches!(c, Content::Text(t)
+        if node.preserve_space || !ignore_ws || !xml_whitespace_only(t)));
+    let has_ordered_non_child = node.content.iter().any(|c| matches!(c, Content::Comment(_) | Content::ProcessingInstruction(_)));
     node.content.iter().filter(move |c| {
-        !matches!(c, Content::Child if !mixed)
-            && !matches!(c, Content::Text(t) if ignore_ws && !node.preserve_space && !mixed && !node.children.is_empty() && t.trim().is_empty())
+        !matches!(c, Content::Child if !mixed && !has_ordered_non_child)
+            && !matches!(c, Content::Text(t) if ignore_ws && !node.preserve_space && !mixed && !node.children.is_empty() && xml_whitespace_only(t))
     })
+}
+
+fn ordered_content(node: &Node, ignore_ws: bool, paired_children: &HashMap<usize, usize>) -> Vec<String> {
+    let mut child_index = 0;
+    let mut result = Vec::new();
+    // Compare whitespace by slot, and compare the set of paired elements
+    // between two fixed markers. A move inside a gap is already reported.
+    let mut run = Vec::new();
+    let mut slots = Vec::new();
+    fn flush(run: &mut Vec<usize>, slots: &mut Vec<usize>, result: &mut [String]) {
+        run.sort_unstable();
+        for (index, pair) in slots.drain(..).zip(run.drain(..)) {
+            result[index] = format!("Child({pair})");
+        }
+    }
+    for content in relevant_content(node, ignore_ws) {
+        match content {
+            Content::Child => {
+                let child = &node.children[child_index];
+                if let Some(pair) = paired_children.get(&child.source_index) {
+                    slots.push(result.len());
+                    result.push(String::new());
+                    run.push(*pair);
+                }
+                child_index += 1;
+            }
+            other => {
+                if !matches!(other, Content::Text(t) if xml_whitespace_only(t)) {
+                    flush(&mut run, &mut slots, &mut result);
+                }
+                result.push(format!("{other:?}"));
+            }
+        }
+    }
+    flush(&mut run, &mut slots, &mut result);
+    result
 }
 
 fn fingerprint(node: &Node, ignore_ws: bool) -> u64 {
@@ -406,32 +529,64 @@ fn detect_keys(a: &Node, b: &Node) -> HashMap<String, String> {
 }
 
 fn xpath_literal(value: &str) -> String {
+    // XPath normalizes line endings and single-line inputs strip them.
+    if value.contains(['\r', '\n', '\t']) {
+        let mut parts = Vec::new();
+        let mut start = 0;
+        for (i, ch) in value.match_indices(['\r', '\n', '\t']) {
+            if i > start { parts.push(xpath_literal(&value[start..i])); }
+            parts.push(format!("codepoints-to-string({})", ch.as_bytes()[0]));
+            start = i + 1;
+        }
+        if start < value.len() { parts.push(xpath_literal(&value[start..])); }
+        if parts.len() == 1 { return parts.pop().unwrap(); }
+        return format!("concat({})", parts.join(", "));
+    }
     if !value.contains('\'') { return format!("'{}'",value); }
     if !value.contains('"') { return format!("\"{}\"",value); }
     let parts:Vec<String> = value.split('\'').map(|s|format!("'{}'",s)).collect();
     format!("concat({})",parts.join(", \"'\", "))
 }
 
-fn compare_nodes(a: &Node, b: &Node, path: &str, key: &str, ignore_ws: bool, matched_by: Option<&str>, out: &mut Vec<Change>) {
+fn xpath_name(name: &str) -> String {
+    name.strip_prefix('{').and_then(|rest|rest.split_once('}'))
+        .map_or_else(||name.to_string(),|(uri,local)|format!("Q{{{uri}}}{local}"))
+}
+
+fn xpath_element(node: &Node) -> String {
+    if node.root_has_default_ns && !node.name.starts_with('{') {
+        format!("Q{{}}{}", node.name)
+    } else { xpath_name(&node.name) }
+}
+
+fn xpath_path_part(node: &Node, keys: Option<&[String]>) -> String {
+    let name=xpath_element(node);
+    // A key unique in the filtered group may select hidden siblings in the original.
+    if let Some(keys)=keys.filter(|keys| !node.has_excluded_namesake && !keys.iter().any(|k| k == XSI_TYPE)) {
+        let conditions=keys.iter().map(|key|format!("@{}={}",xpath_name(key),xpath_literal(&node.attrs[key]))).collect::<Vec<_>>().join(" and ");
+        format!("{name}[{conditions}]")
+    } else { format!("{name}[{}]",node.same_name_index) }
+}
+
+fn compare_nodes(a: &Node, b: &Node, path: &str, after_path: &str, key: &str, ignore_ws: bool, matched_by: Option<&str>, out: &mut Vec<Change>) {
     let direct_start = out.len();
     if a == b { return; }
     if a.name != b.name {
         change(out, "modified", path.into(), Some(a.name.clone()), Some(b.name.clone()), "Nom de l’élément", Some(a), Some(b));
-        return;
     }
     for k in a.attrs.keys().chain(b.attrs.keys()).collect::<BTreeSet<_>>() {
         if a.attrs.get(k) != b.attrs.get(k) {
-            change(out, "modified", format!("{path}/@{k}"), a.attrs.get(k).cloned(), b.attrs.get(k).cloned(), "Attribut", Some(a), Some(b));
+            change(out, "modified", format!("{path}/@{}",xpath_name(k)), a.attrs.get(k).cloned(), b.attrs.get(k).cloned(), "Attribut", Some(a), Some(b));
         }
     }
-    let old_content = relevant_content(a, ignore_ws).map(|c| format!("{c:?}")).collect::<Vec<_>>();
-    let new_content = relevant_content(b, ignore_ws).map(|c| format!("{c:?}")).collect::<Vec<_>>();
-    let content_change = if old_content != new_content {
-        let index=out.len();
-        change(out, "modified", format!("{path}/node()"), Some(old_content.join(" | ")), Some(new_content.join(" | ")), "Texte, commentaire ou ordre du contenu", Some(a), Some(b));
-        Some(index)
-    } else { None };
     for item in &mut out[direct_start..] { item.matched_by = matched_by.map(str::to_string); }
+    if path!=after_path {
+        for item in &mut out[direct_start..] {
+            if item.kind=="modified" {
+                if let Some(suffix)=item.path.strip_prefix(path) {item.after_path=Some(format!("{after_path}{suffix}"));}
+            }
+        }
+    }
     let manual_keys: Vec<String> = key.lines().map(str::trim).filter(|s|!s.is_empty()).map(str::to_string).collect();
     let auto_keys = if manual_keys.is_empty() { detect_keys(a,b) } else { HashMap::new() };
     let get_keys = |n: &Node| -> Option<Vec<String>> {
@@ -449,14 +604,23 @@ fn compare_nodes(a: &Node, b: &Node, path: &str, key: &str, ignore_ws: bool, mat
     let mut pairs = Vec::new();
     let mut used_a = HashSet::new();
     let mut used_b = HashSet::new();
+    let uncertain_group = |out: &mut Vec<Change>, detail: &str, left: &[usize], right: &[usize]| {
+        let part = xpath_element(&a.children[left[0]]);
+        let destination = xpath_element(&b.children[right[0]]);
+        change(out, "uncertain", format!("{path}/{part}"), None, None, detail,
+            Some(&a.children[left[0]]), Some(&b.children[right[0]]));
+        let item = out.last_mut().unwrap();
+        if path != after_path || part != destination {
+            item.after_path = Some(format!("{after_path}/{destination}"));
+        }
+        item.before_candidates = Some(candidates(a,left));
+        item.after_candidates = Some(candidates(b,right));
+    };
     for (k, ia) in &keys_a {
         if let Some(ib)=keys_b.get(k) {
             if ia.len()==1 && ib.len()==1 { pairs.push((ia[0],ib[0])); used_a.insert(ia[0]); used_b.insert(ib[0]); }
             else {
-                change(out,"uncertain",format!("{path}/{}",k.0),None,None,"Identifiant en double", Some(&a.children[ia[0]]), Some(&b.children[ib[0]]));
-                let item=out.last_mut().unwrap();
-                item.before_candidates=Some(candidates(a,ia));
-                item.after_candidates=Some(candidates(b,ib));
+                uncertain_group(out, "Identifiant en double", ia, ib);
                 used_a.extend(ia.iter().copied());
                 used_b.extend(ib.iter().copied());
             }
@@ -476,10 +640,7 @@ fn compare_nodes(a: &Node, b: &Node, path: &str, key: &str, ignore_ws: bool, mat
             let right: Vec<usize> = b.children.iter().enumerate().filter_map(|(i,n)|
                 (n.name==name && !used_b.contains(&i)).then_some(i)).collect();
             if !left.is_empty() && !right.is_empty() {
-                change(out,"uncertain",format!("{path}/{name}"),None,None,"Clé composée incomplète",Some(&a.children[left[0]]),Some(&b.children[right[0]]));
-                let item=out.last_mut().unwrap();
-                item.before_candidates=Some(candidates(a,&left));
-                item.after_candidates=Some(candidates(b,&right));
+                uncertain_group(out, "Clé composée incomplète", &left, &right);
                 used_a.extend(left);
                 used_b.extend(right);
             }
@@ -521,16 +682,23 @@ fn compare_nodes(a: &Node, b: &Node, path: &str, key: &str, ignore_ws: bool, mat
             if left.len()==1 && right.len()==1 {
                 pairs.push((left[0],right[0])); used_a.insert(left[0]); used_b.insert(right[0]);
             } else {
-                change(out,"uncertain",format!("{path}/{name}"),None,None,"Plusieurs éléments sans identifiant unique", Some(&a.children[left[0]]), Some(&b.children[right[0]]));
-                let item=out.last_mut().unwrap();
-                item.before_candidates=Some(candidates(a,&left));
-                item.after_candidates=Some(candidates(b,right));
+                uncertain_group(out, "Plusieurs éléments sans identifiant unique", &left, right);
                 used_a.extend(left.iter().copied());
                 used_b.extend(right.iter().copied());
             }
         }
     }
     pairs.sort_by_key(|p| p.1);
+    let old_pairs: HashMap<usize, usize> = pairs.iter().enumerate().map(|(pair,(i,_))|(a.children[*i].source_index,pair)).collect();
+    let new_pairs: HashMap<usize, usize> = pairs.iter().enumerate().map(|(pair,(_,j))|(b.children[*j].source_index,pair)).collect();
+    let old_content = ordered_content(a, ignore_ws, &old_pairs);
+    let new_content = ordered_content(b, ignore_ws, &new_pairs);
+    let content_change = if old_content != new_content {
+        let index=out.len();
+        change(out, "modified", format!("{path}/node()"), Some(old_content.join(" | ")), Some(new_content.join(" | ")), "Texte, commentaire ou ordre du contenu", Some(a), Some(b));
+        if path!=after_path {out[index].after_path=Some(format!("{after_path}/node()"));}
+        Some(index)
+    } else { None };
     if let Some(index)=content_change {
         out[index].content_pairs=Some(pairs.iter().map(|(i,j)|(a.children[*i].source_index,b.children[*j].source_index)).collect());
     }
@@ -561,25 +729,26 @@ fn compare_nodes(a: &Node, b: &Node, path: &str, key: &str, ignore_ws: bool, mat
         let n=&a.children[*i];
         let matched_keys = get_keys(n).filter(|keys|keys.iter().all(|k|n.attrs.contains_key(k)));
         let matched_key = matched_keys.as_ref().map(|keys|keys.join(", "));
-        let part=if let Some(keys)=matched_keys {
-            let conditions=keys.iter().map(|k|format!("@{}={}",k,xpath_literal(&n.attrs[k]))).collect::<Vec<_>>().join(" and ");
-            format!("{}[{}]",n.name,conditions)
-        } else { format!("{}[{}]",n.name,i+1) };
+        let part=xpath_path_part(n,matched_keys.as_deref());
         let p=format!("{path}/{part}");
+        let new_node=&b.children[*j];
+        let destination_keys=get_keys(new_node).filter(|keys|keys.iter().all(|k|new_node.attrs.contains_key(k)));
+        let destination_path=format!("{after_path}/{}",xpath_path_part(new_node,destination_keys.as_deref()));
         if !stationary.contains(&idx) {
             change(out,"moved",p.clone(),Some((i+1).to_string()),Some((j+1).to_string()),"Position parmi les éléments frères", Some(n), Some(&b.children[*j]));
             let item=out.last_mut().unwrap();
             item.matched_by = matched_key.clone();
+            if p!=destination_path {item.after_path=Some(destination_path.clone());}
             item.before_parent_offset=Some(a.offset);
             item.after_parent_offset=Some(b.offset);
             if let Some(previous)=previous_stationary[idx] {item.before_previous_offset=Some(a.children[pairs[previous].0].offset);}
             if let Some(next)=next_stationary[idx] {item.before_next_offset=Some(a.children[pairs[next].0].offset);}
         }
-        compare_nodes(n,&b.children[*j],&p,key,ignore_ws,matched_key.as_deref(),out);
+        compare_nodes(n,new_node,&p,&destination_path,key,ignore_ws,matched_key.as_deref(),out);
     }
     for (i,n) in a.children.iter().enumerate() {
         if !used_a.contains(&i) {
-            change(out,"removed",format!("{path}/{}[{}]",n.name,i+1),Some(n.name.clone()),None,"Élément supprimé ou non associé", Some(n), None);
+            change(out,"removed",format!("{path}/{}[{}]",xpath_element(n),n.same_name_index),Some(n.name.clone()),None,"Élément supprimé ou non associé", Some(n), None);
             let item=out.last_mut().unwrap();
             item.before_parent_offset=Some(a.offset);
             item.after_parent_offset=Some(b.offset);
@@ -587,7 +756,7 @@ fn compare_nodes(a: &Node, b: &Node, path: &str, key: &str, ignore_ws: bool, mat
     }
     for (i,n) in b.children.iter().enumerate() {
         if !used_b.contains(&i) {
-            change(out,"added",format!("{path}/{}[{}]",n.name,i+1),None,Some(n.name.clone()),"Élément ajouté ou non associé", None, Some(n));
+            change(out,"added",format!("{after_path}/{}[{}]",xpath_element(n),n.same_name_index),None,Some(n.name.clone()),"Élément ajouté ou non associé", None, Some(n));
             let item=out.last_mut().unwrap();
             item.before_parent_offset=Some(a.offset);
             item.after_parent_offset=Some(b.offset);
@@ -654,7 +823,48 @@ fn detect_cross_parent_moves(a:&Node,b:&Node,key:&str,ignore_ws:bool,changes:&mu
     }
     let mut replacements:HashMap<usize,Vec<Change>>=HashMap::new();
     let mut consumed=HashSet::new();
+    // Group competing unique identities before consuming any match. A match
+    // must be unambiguous in both directions, independently of traversal order.
+    if keysets.len()>1 {
+        let mut edges: HashMap<usize,Vec<usize>>=HashMap::new();
+        for identity in &candidates {
+            if ambiguous.contains(identity) { continue; }
+            let i=left[identity][0];
+            let j=right[identity][0];
+            if changes[i].before_parent_offset==changes[j].before_parent_offset { continue; }
+            for (from,to) in [(i,j),(j,i)] {
+                let targets=edges.entry(from).or_default();
+                if !targets.contains(&to) { targets.push(to); }
+            }
+        }
+        for &start in &removed {
+            let Some(neighbors)=edges.get(&start) else { continue };
+            if consumed.contains(&start) || (neighbors.len()==1 && edges[&neighbors[0]].len()==1) { continue; }
+            let mut pending=vec![start];
+            let (mut before,mut after)=(Vec::new(),Vec::new());
+            while let Some(index)=pending.pop() {
+                if !consumed.insert(index) { continue; }
+                if changes[index].kind=="removed" { before.push(index); }
+                else { after.push(index); }
+                pending.extend(edges[&index].iter().copied());
+            }
+            before.sort_unstable();
+            after.sort_unstable();
+            let old=|i:usize| old_nodes[&changes[i].before_offset.unwrap()];
+            let new=|i:usize| new_nodes[&changes[i].after_offset.unwrap()];
+            let destination=after[0];
+            let mut group=Vec::new();
+            change(&mut group,"uncertain",changes[start].path.clone(),None,None,
+                "Identifiants contradictoires entre parents",Some(old(start)),Some(new(destination)));
+            group[0].after_path=Some(changes[destination].path.clone());
+            group[0].before_candidates=Some(before.into_iter().map(|i| candidate(old(i))).collect());
+            group[0].after_candidates=Some(after.into_iter().map(|i| candidate(new(i))).collect());
+            consumed.remove(&start);
+            replacements.insert(start,group);
+        }
+    }
     for &old_index in &removed {
+        if replacements.contains_key(&old_index) || consumed.contains(&old_index) { continue; }
         let old=&changes[old_index];
         let Some(old_node)=old.before_offset.and_then(|o|old_nodes.get(&o)).copied() else {continue};
         for keys in &keysets {
@@ -677,7 +887,7 @@ fn detect_cross_parent_moves(a:&Node,b:&Node,key:&str,ignore_ws:bool,changes:&mu
             item.before_previous_offset=new.before_previous_offset;
             item.before_next_offset=new.before_next_offset;
             let matched=keys.join(", ");
-            compare_nodes(old_node,new_node,&old.path,key,ignore_ws,Some(&matched),&mut list);
+            compare_nodes(old_node,new_node,&old.path,&new.path,key,ignore_ws,Some(&matched),&mut list);
             replacements.insert(old_index,list);
             consumed.insert(new_index);
             break;
@@ -750,13 +960,14 @@ impl TargetIndex {
         result
     }
 }
-fn apply_exclusions(node: &mut Node, options: &Exclusions, index: &TargetIndex, path: &mut Vec<usize>) {
+fn apply_exclusions(node: &mut Node, options: &Exclusions, index: &TargetIndex, path: &mut Vec<usize>, ignore_ws: bool) {
     node.attrs.retain(|name, _| !options.ignore_attributes.contains(name)
         && !index.attributes.get(path.as_slice()).is_some_and(|attrs| attrs.contains(name)));
     let children = std::mem::take(&mut node.children);
     let mut iter = children.into_iter();
     let mut content = Vec::new();
     let mut child_index = 0;
+    let mut excluded_names = HashSet::new();
     for item in std::mem::take(&mut node.content) {
         match item {
             Content::Child => {
@@ -764,15 +975,27 @@ fn apply_exclusions(node: &mut Node, options: &Exclusions, index: &TargetIndex, 
                 path.push(child_index);
                 child_index += 1;
                 if !options.ignore_elements.contains(&child.name) && !index.elements.contains(path.as_slice()) {
-                    apply_exclusions(&mut child, options, index, path);
+                    apply_exclusions(&mut child, options, index, path, ignore_ws);
                     node.children.push(child);
                     content.push(Content::Child);
+                } else {
+                    excluded_names.insert(child.name);
                 }
                 path.pop();
             }
             Content::Comment(_) if options.ignore_comments => {}
             Content::Text(value) => append_text(&mut content, &value),
             other => content.push(other),
+        }
+    }
+    if !excluded_names.is_empty() {
+        // Excluding the last child must not turn indentation into leaf text.
+        if node.children.is_empty() && ignore_ws && !node.preserve_space
+            && !content.iter().any(|c| matches!(c,Content::Text(t) if !xml_whitespace_only(t))) {
+            content.retain(|c| !matches!(c,Content::Text(_)));
+        }
+        for child in &mut node.children {
+            child.has_excluded_namesake = excluded_names.contains(&child.name);
         }
     }
     node.content = content;
@@ -811,15 +1034,28 @@ fn compare_with_options(before: &str, after: &str, key: &str, ignore_whitespace:
     }
     if options.ignore_comments || !options.ignore_attributes.is_empty() || !options.ignore_elements.is_empty()
         || !options.before_targets.is_empty() || !options.after_targets.is_empty() {
-        apply_exclusions(a, options, &TargetIndex::new(&options.before_targets), &mut Vec::new());
-        apply_exclusions(b, options, &TargetIndex::new(&options.after_targets), &mut Vec::new());
+        apply_exclusions(a, options, &TargetIndex::new(&options.before_targets), &mut Vec::new(), ignore_whitespace);
+        apply_exclusions(b, options, &TargetIndex::new(&options.after_targets), &mut Vec::new(), ignore_whitespace);
     }
     let mut changes=Vec::new();
-    fn compare_outside(old:&[Outside],new:&[Outside],path:&str,out:&mut Vec<Change>) {
-        if old.iter().map(|x|&x.content).eq(new.iter().map(|x|&x.content)) {return}
-        let different=(0..old.len().max(new.len())).find(|&i|old.get(i).map(|x|&x.content)!=new.get(i).map(|x|&x.content)).unwrap();
-        let before=if old.is_empty(){None}else{Some(old.iter().map(|x|format!("{:?}",x.content)).collect::<Vec<_>>().join(" | "))};
-        let after=if new.is_empty(){None}else{Some(new.iter().map(|x|format!("{:?}",x.content)).collect::<Vec<_>>().join(" | "))};
+    fn compare_outside(old:&[Outside],new:&[Outside],path:&str, dtd:Option<(usize,usize)>,out:&mut Vec<Change>) {
+        // Only use a shared DOCTYPE as a landmark. Adding one is already a change.
+        let (left,right) = dtd.unwrap_or((usize::MAX,usize::MAX));
+        let different = (0..old.len().max(new.len())).find(|&i| {
+            old.get(i).map(|x| (&x.content,x.offset < left)) !=
+            new.get(i).map(|x| (&x.content,x.offset < right))
+        });
+        let Some(different) = different else { return };
+        let describe = |items: &[Outside], boundary: usize| {
+            if items.is_empty() { return None; }
+            let mut parts: Vec<_> = items.iter().map(|x|format!("{:?}",x.content)).collect();
+            if dtd.is_some() {
+                parts.insert(items.partition_point(|x| x.offset < boundary), "DOCTYPE".into());
+            }
+            Some(parts.join(" | "))
+        };
+        let before = describe(old, left);
+        let after = describe(new, right);
         change(out,"modified",path.to_string(),before,after,"Commentaire ou instruction hors de la racine",None,None);
         let item=out.last_mut().unwrap();
         item.before_line=old.get(different).map(|x|x.line);
@@ -840,9 +1076,10 @@ fn compare_with_options(before: &str, after: &str, key: &str, ignore_whitespace:
         item.before_line=old_type.map(|v|v.line); item.after_line=new_type.map(|v|v.line);
         item.before_offset=old_type.map(|v|v.offset); item.after_offset=new_type.map(|v|v.offset);
     }
-    compare_outside(&old_doc.prologue,&new_doc.prologue,"/prologue()/node()",&mut changes);
-    compare_nodes(&old_doc.root,&new_doc.root,&format!("/{}",old_doc.root.name),key,ignore_whitespace,None,&mut changes);
-    compare_outside(&old_doc.epilogue,&new_doc.epilogue,"/épilogue()/node()",&mut changes);
+    let boundary = old_type.zip(new_type).map(|(a,b)| (a.offset,b.offset));
+    compare_outside(&old_doc.prologue,&new_doc.prologue,"/prologue()/node()",boundary,&mut changes);
+    compare_nodes(&old_doc.root,&new_doc.root,&format!("/{}",xpath_element(&old_doc.root)),&format!("/{}",xpath_element(&new_doc.root)),key,ignore_whitespace,None,&mut changes);
+    compare_outside(&old_doc.epilogue,&new_doc.epilogue,"/épilogue()/node()",None,&mut changes);
     detect_cross_parent_moves(&old_doc.root,&new_doc.root,key,ignore_whitespace,&mut changes);
     fn context(source: &str, offset: usize) -> String {
         let mut lower = offset.saturating_sub(120);
@@ -851,10 +1088,10 @@ fn compare_with_options(before: &str, after: &str, key: &str, ignore_whitespace:
         while !source.is_char_boundary(upper) { upper -= 1; }
         let before = &source[lower..offset];
         let after = &source[offset..upper];
-        let start = before.rfind('\n').map_or(lower, |i| lower + i + 1);
-        let end = after.find('\n').map_or(upper, |i| offset + i);
-        let prefix = if start == lower && lower > 0 && !source[..lower].ends_with('\n') { "…" } else { "" };
-        let suffix = if end == upper && upper < source.len() && !source[upper..].starts_with('\n') { "…" } else { "" };
+        let start = before.rfind(['\r', '\n']).map_or(lower, |i| lower + i + 1);
+        let end = after.find(['\r', '\n']).map_or(upper, |i| offset + i);
+        let prefix = if start == lower && lower > 0 && !source[..lower].ends_with(['\r', '\n']) { "…" } else { "" };
+        let suffix = if end == upper && upper < source.len() && !source[upper..].starts_with(['\r', '\n']) { "…" } else { "" };
         format!("{prefix}{}{suffix}", &source[start..end])
     }
     fn gather_positions(node:&Node, path:&mut Vec<usize>, wanted:&HashSet<usize>, out:&mut HashMap<usize,Vec<usize>>) {
@@ -889,6 +1126,95 @@ fn compare_with_options(before: &str, after: &str, key: &str, ignore_whitespace:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn xsi_type_uses_the_bound_uri() {
+        let xml = |prefix:&str,uri:&str| format!("<r xmlns:i='http://www.w3.org/2001/XMLSchema-instance' xmlns:{prefix}='{uri}' i:type='{prefix}:T'/>");
+        let a=xml("p","urn:a");
+        assert_eq!(changes(&a,&xml("p","urn:b")).len(),1);
+        assert!(changes(&a,&xml("q","urn:a")).is_empty());
+    }
+    #[test] fn paths_handle_default_namespace_reset() {
+        let a="<r xmlns='urn:u'><x xmlns='' a='1'/><x a='2'/></r>";
+        let b=a.replace("a='1'","a='3'");
+        assert_eq!(changes(a,&b)[0]["path"],"/Q{urn:u}r/Q{}x[1]/@a");
+        assert_eq!(changes(a,"<r xmlns='urn:u'><x a='2'/></r>")[0]["path"],"/Q{urn:u}r/Q{}x[1]");
+    }
+    #[test] fn keys_fit_one_line_xpath_inputs() {
+        let literal=xpath_literal("a'\"\r\n\tb");
+        assert!(!literal.contains(['\r','\n','\t']));
+        assert_ne!(xpath_literal("\r"),xpath_literal("\n"));
+    }
+    #[test] fn empty_replacements_do_not_create_nodes() {
+        let dtd="<!DOCTYPE r [<!ENTITY x ''>]>";
+        for body in ["&x;","<![CDATA[]]>"] {
+            for ignore in [false,true] {
+                assert_eq!(compare(&format!("{dtd}<r>{body}</r>"),&format!("{dtd}<r/>"),"",ignore).unwrap(),"[]");
+            }
+        }
+        assert_eq!(changes("<r> </r>","<r/>").len(),1);
+    }
+    #[test] fn prologue_order_respects_doctype_and_exclusions() {
+        let a="<!--x--><!DOCTYPE r><r/>";
+        let b="<!DOCTYPE r><!--x--><r/>";
+        for (from,to) in [(a,b),(b,a)] {
+            assert_eq!(changes(from,to).len(),1);
+            let options=Exclusions {ignore_comments:true,..Exclusions::default()};
+            assert_eq!(compare_with_options(from,to,"",true,&options).unwrap(),"[]");
+        }
+        assert_eq!(changes(a,"<!--x--><r/>").len(),1);
+    }
+    #[test] fn dtd_eol_normalization_keeps_raw_offsets() {
+        let a="<!DOCTYPE r [\n<!ENTITY x 'a'>\n]><r>&x;</r>";
+        for eol in ["\r","\r\n"] {
+            let b=a.replace('\n',eol);
+            assert!(changes(a,&b).is_empty());
+            let c=changes(a,&b.replace("&x;","b"));
+            assert_eq!(c.len(),1);
+            assert_eq!(c[0]["after_offset"],b.find("<r>").unwrap());
+            assert_eq!(c[0]["after_line"],3);
+        }
+        assert_eq!(changes(a,&a.replace("'a'","'b'")).len(),2);
+    }
+    #[test] fn conflicts_between_unique_keys_are_symmetric() {
+        let a="<r><p><x id='a' code='S'/></p><q><x id='b' code='T'/></q><z/></r>";
+        let b="<r><p/><q/><z><x id='b' code='S'/></z></r>";
+        for (from,to,l,r) in [(a,b,2,1),(b,a,1,2)] {
+            let c:Vec<serde_json::Value>=serde_json::from_str(&compare(from,to,"",true).unwrap()).unwrap();
+            assert_eq!(c.len(),1);
+            assert_eq!(c[0]["kind"],"uncertain");
+            assert_eq!(c[0]["before_candidates"].as_array().unwrap().len(),l);
+            assert_eq!(c[0]["after_candidates"].as_array().unwrap().len(),r);
+            for key in ["id","code"] {
+                let c:Vec<serde_json::Value>=serde_json::from_str(&compare(from,to,key,true).unwrap()).unwrap();
+                assert_eq!(c.iter().filter(|v|v["kind"]=="moved" && v["matched_by"]==key).count(),1);
+            }
+        }
+        let c=b.replace("code='S'","code='T'");
+        let result=compare(a,&c,"",true).unwrap();
+        assert!(result.contains("moved") && !result.contains("uncertain"));
+    }
+    #[test] fn exclude_indentation_without_erasing_leaf_text() {
+        let opts=Exclusions {ignore_elements:vec!["audit".into()],..Exclusions::default()};
+        let check=|a:&str,b:&str,ignore|compare_with_options(a,b,"",ignore,&opts).unwrap();
+        assert_eq!(check("<r>\n <audit/>\n</r>","<r/>",true),"[]");
+        assert_ne!(check("<r> <audit/></r>","<r/>",false),"[]");
+        assert_ne!(check("<r xml:space='preserve'> <audit/></r>","<r xml:space='preserve'/>",true),"[]");
+        assert_ne!(check("<r> </r>","<r/>",true),"[]");
+        assert_eq!(check("<r> a<audit/> b</r>","<r> a b</r>",true),"[]");
+        assert_ne!(check("<r>&#160;<audit/></r>","<r/>",true),"[]");
+    }
+    #[test] fn xml_target_is_reserved() {
+        for xml in ["<?xml?><r/>","<r><?xml?></r>","<r/><?XML data?>","<?xMl x?><r/>"] {
+            assert!(parse(xml).is_err(),"{xml}");
+        }
+        assert!(parse("<?xml version='1.0'?><?xml-stylesheet x?><r/>").is_ok());
+    }
+    #[test] fn pi_separator_is_not_part_of_data() {
+        assert!(changes("<?job  x?><r><?task\t  y?></r>","<?job x?><r><?task y?></r>").is_empty());
+        assert!(changes("<r><?job?></r>","<r><?job  ?></r>").is_empty());
+        for v in ["a b","a  b ","a\u{a0}b"] {
+            assert_eq!(changes("<r><?job a  b?></r>",&format!("<r><?job {v}?></r>")).len(),1);
+        }
+    }
     #[test] fn moved_and_modified() {
         let a=r#"<catalogue><produit id="A" prix="10"/><produit id="B" prix="20"/><produit id="C" prix="30"/></catalogue>"#;
         let b=r#"<catalogue><produit id="B" prix="20"/><produit id="C" prix="30"/><produit id="A" prix="12"/></catalogue>"#;
@@ -900,6 +1226,27 @@ mod tests {
     fn changes(a: &str,b: &str) -> Vec<serde_json::Value> {
         serde_json::from_str(&compare(a,b,"id",true).unwrap()).unwrap()
     }
+    #[test] fn regression_content_comment_reordering() {
+        assert_eq!(changes("<r><!--note--><a/></r>", "<r><a/><!--note--></r>").len(), 1);
+    }
+    #[test] fn regression_content_instruction_reordering() {
+        assert_eq!(changes("<r><?job ok?><a/></r>", "<r><a/><?job ok?></r>").len(), 1);
+    }
+    #[test] fn regression_content_nonbreaking_space() {
+        assert_eq!(changes("<r><a/>&#160;<b/></r>", "<r><a/><b/></r>").len(), 1);
+    }
+    #[test] fn regression_content_changed_root_keeps_inner_changes() {
+        let result=changes("<a x='1'><v>1</v></a>", "<b x='2'><v>2</v></b>");
+        assert_eq!(result.len(), 3);
+        assert!(result.iter().any(|change|change["detail"]=="Nom de l’élément"));
+        assert!(result.iter().any(|change|change["path"].as_str().is_some_and(|path|path.ends_with("/@x"))));
+        assert!(result.iter().any(|change|change["before"].as_str().is_some_and(|value|value.contains("Text(\"1\")"))));
+    }
+    #[test] fn element_paths_count_same_name_siblings() {
+        let result=changes("<r><a/><b v='1'/></r>", "<r><a/><b v='2'/></r>");
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0]["path"], "/r/b[1]/@v");
+    }
     #[test] fn namespaces_use_uri_not_prefix() {
         assert!(changes("<a:r xmlns:a='urn:test' a:id='x'/>", "<b:r xmlns:b='urn:test' b:id='x'/>").is_empty());
         assert!(!changes("<a:r xmlns:a='urn:a'/>", "<a:r xmlns:a='urn:b'/>").is_empty());
@@ -909,6 +1256,44 @@ mod tests {
         assert!(!changes("<r>ab<x/>cd</r>","<r>a<x/>bcd</r>").is_empty());
         assert!(!changes("<r><!--ancien--></r>","<r><!--nouveau--></r>").is_empty());
         assert!(changes("<r><![CDATA[texte]]></r>","<r>texte</r>").is_empty());
+    }
+    #[test] fn preserved_spaces_in_unchanged_slots_do_not_duplicate_a_move() {
+        let a = "<r xml:space='preserve'> <x id='a'/> <x id='b'/> </r>";
+        let b = "<r xml:space='preserve'> <x id='b'/> <x id='a'/> </r>";
+        let c = changes(a,b);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0]["kind"], "moved");
+        let d = "<r xml:space='preserve'> <x id='b'/>  <x id='a'/> </r>";
+        assert_eq!(changes(a,d).len(), 2);
+    }
+    #[test] fn whitespace_position_when_indentation_matters() {
+        let a = "<r> <x/></r>";
+        let b = "<r><x/> </r>";
+        assert!(changes(a,b).is_empty());
+        for (old,new) in [(a,b),(b,a)] {
+            assert_ne!(compare(old,new,"",false).unwrap(), "[]");
+        }
+        let a = "<r xml:space='preserve'><p> <x/></p></r>";
+        let b = "<r xml:space='preserve'><p><x/> </p></r>";
+        assert_eq!(changes(a,b)[0]["path"], "/r/p[1]/node()");
+        assert_eq!(changes(b,a).len(), 1);
+    }
+    #[test] fn attribute_literals_are_normalized_before_character_references() {
+        for literal in ["\t", "\r", "\n", "\r\n"] {
+            let a = format!("<r v='x{literal}y'/>");
+            assert!(changes(&a, "<r v='x y'/>").is_empty());
+            for reference in ["&#9;", "&#xA;", "&#13;"] {
+                let b = format!("<r v='x{reference}y'/>");
+                assert_eq!(changes(&a, &b)[0]["before"], "x y");
+            }
+        }
+        let doc = "<!DOCTYPE r [<!ENTITY x 'a\tb'>]><r v='&x;'/>";
+        assert_eq!(parse(doc).unwrap().root.attrs["v"], "a b");
+    }
+    #[test] fn literal_line_endings_and_references_remain_distinct() {
+        assert!(changes("<r>x\r\ny</r>","<r>x\ny</r>").is_empty());
+        assert_eq!(changes("<r>x\ry</r>", "<r>x&#13;y</r>").len(), 1);
+        assert!(changes("<r><![CDATA[x\ry]]></r>", "<r>x\ny</r>").is_empty());
     }
     #[test] fn indentation_and_space_preserve() {
         assert!(changes("<r><x/></r>","<r>\n  <x/>\n</r>").is_empty());
@@ -1076,6 +1461,17 @@ mod tests {
         assert_eq!(xpath_literal("a'b"),"\"a'b\"");
         assert_eq!(xpath_literal("a'b\"c"),"concat('a', \"'\", 'b\"c')");
     }
+    #[test] fn changed_paths_include_valid_destination_paths() {
+        let c=changes("<a x='1'><v>1</v></a>","<b x='2'><v>2</v></b>");
+        let attribute=c.iter().find(|item|item["path"]=="/a/@x").expect("root attribute change");
+        assert_eq!(attribute["after_path"],"/b/@x");
+        let text=c.iter().find(|item|item["path"]=="/a/v[1]/node()").expect("nested text change");
+        assert_eq!(text["after_path"],"/b/v[1]/node()");
+        let c=changes("<r xmlns:p='urn:r'><p:item p:v='1'/></r>","<r xmlns:q='urn:r'><q:item q:v='2'/></r>");
+        assert_eq!(c.len(),1,"{c:?}");
+        assert_eq!(c[0]["path"],"/r/Q{urn:r}item[1]/@Q{urn:r}v");
+        assert_eq!(c[0]["after_path"],serde_json::Value::Null);
+    }
     #[test] fn automatic_key_does_not_relabel_distinct_identifiers() {
         let c:Vec<serde_json::Value>=serde_json::from_str(&compare("<r><x id='a'/></r>","<r><x id='b'/></r>","",true).unwrap()).unwrap();
         assert_eq!(c.len(),2,"{c:?}");
@@ -1165,6 +1561,17 @@ mod tests {
         assert_eq!(c[0]["before_position"],serde_json::json!([1]));
         assert_eq!(c[0]["after_position"],serde_json::json!([0]));
     }
+    #[test] fn xpath_paths_keep_original_same_name_sibling_rank() {
+        let target=||XPathTarget {path:vec![0],attribute:None};
+        let options=Exclusions {before_targets:vec![target()],after_targets:vec![target()],..Exclusions::default()};
+        let raw=compare_with_options("<r><b v='0'/><b v='1'/></r>","<r><b v='0'/><b v='2'/></r>","",true,&options).unwrap();
+        let c:Vec<serde_json::Value>=serde_json::from_str(&raw).unwrap();
+        assert_eq!(c.len(),1,"{c:?}");
+        assert_eq!(c[0]["path"],"/r/b[2]/@v");
+        let c=changes("<r><a/><b v='1'/></r>","<r><a/><b v='2'/></r>");
+        assert_eq!(c.len(),1,"{c:?}");
+        assert_eq!(c[0]["path"],"/r/b[1]/@v");
+    }
     #[test] fn locations_follow_moved_element() {
         let c=changes("<r>\n <x id='a' v='1'/>\n <x id='b'/>\n <x id='c'/>\n</r>","<r>\n <x id='b'/>\n <x id='c'/>\n <x id='a' v='2'/>\n</r>");
         assert_eq!(c.len(), 2);
@@ -1218,6 +1625,119 @@ mod tests {
         assert_eq!(c.len(),1);
         assert_eq!(c[0]["path"],"/prologue()/node()");
     }
+    #[test] fn reorder_within_marker_gap_is_only_a_move() {
+        for marker in ["<!--note-->", "<?job ok?>"] {
+            let a = format!("<r>{marker}<a/><b/></r>");
+            let b = format!("<r>{marker}<b/><a/></r>");
+            for (from, to) in [(&a, &b), (&b, &a)] {
+                let c = changes(from, to);
+                assert_eq!(c.len(), 1, "{c:?}");
+                assert_eq!(c[0]["kind"], "moved");
+            }
+            let crossing = format!("<r><a/>{marker}<b/></r>");
+            assert_eq!(changes(&a, &crossing)[0]["path"], "/r/node()");
+        }
+    }
+
+    #[test] fn hidden_siblings_cannot_make_a_key_unique_in_the_original() {
+        let options = Exclusions {
+            before_targets: vec![XPathTarget {path:vec![0], attribute:None}],
+            ..Exclusions::default()
+        };
+        let raw = compare_with_options("<r><b id='x'/><b id='x' v='1'/></r>",
+            "<r><b id='x' v='2'/></r>", "", true, &options).unwrap();
+        let c: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0]["path"], "/r/b[2]/@v");
+        assert_eq!(c[0]["after_path"], "/r/b[@id='x']/@v");
+        assert_eq!(c[0]["matched_by"], "id");
+    }
+
+    #[test] fn child_insertions_do_not_duplicate_ordered_content_changes() {
+        for (old, new) in [
+            ("<r><a/><!--note--></r>", "<r><a/><!--note--><b/></r>"),
+            ("<r><!--note--><a/></r>", "<r><!--note--><a/><b/></r>"),
+            ("<r><a/><?job ok?></r>", "<r><a/><?job ok?><b/></r>"),
+        ] {
+            let c=changes(old,new);
+            assert_eq!(c.len(),1,"{old} -> {new}: {c:?}");
+            assert_eq!(c[0]["kind"],"added");
+        }
+        let c=changes("<r><a/><!--note--><b/></r>","<r><a/><!--note--></r>");
+        assert_eq!(c.len(),1,"{c:?}");
+        assert_eq!(c[0]["kind"],"removed");
+
+        let c=changes("<r><!--note--><a/></r>","<r><a/><!--note--></r>");
+        assert_eq!(c.len(),1,"{c:?}");
+        assert_eq!(c[0]["path"],"/r/node()");
+        let options=Exclusions {ignore_comments:true,..Exclusions::default()};
+        assert_eq!(compare_with_options("<r><!--note--><a/></r>","<r><a/><!--note--></r>","",true,&options).unwrap(),"[]");
+
+        let c=changes("<r><?job ok?><a/></r>","<r><a/><?job ok?></r>");
+        assert_eq!(c.len(),1,"{c:?}");
+        let options=Exclusions {ignore_comments:true,..Exclusions::default()};
+        assert_eq!(compare_with_options("<r><?job ok?><a/></r>","<r><a/><?job ok?></r>","",true,&options).unwrap().matches("\"kind\"").count(),1);
+    }
+    #[test] fn numeric_references_in_internal_entities_are_processed_at_declaration() {
+        let dtd = "<!DOCTYPE r [<!ENTITY x '&#60;a/&#62;'>]>";
+        let a = format!("{dtd}<r>&x;</r>");
+        let b = format!("{dtd}<r>&lt;a/&gt;</r>");
+        assert!(compare(&a,&b,"",true).unwrap_err().contains("balisage"));
+        let xml = "<!DOCTYPE r [<!ENTITY x '&lt;a/&gt;'>]><r>&x;</r>";
+        assert!(changes(xml,&xml.replace("&x;","&lt;a/&gt;")).is_empty());
+        let xml = "<!DOCTYPE r [<!ENTITY x '&#38;amp;'>]><r>&x;</r>";
+        assert!(changes(xml,&xml.replace("&x;","&amp;")).is_empty());
+        assert_eq!(changes(xml,&xml.replace("&x;","&amp;amp;")).len(),1);
+        let xml = "<!DOCTYPE r [<!ENTITY x '&#9;'>]><r v='&x;'/>";
+        assert!(changes(xml,&xml.replace("&x;"," ")).is_empty());
+        assert_eq!(changes(xml,&xml.replace("&x;","&#9;")).len(),1);
+        let xml = "<!DOCTYPE r [<!ENTITY x '&#13;'>]><r>&x;</r>";
+        assert!(changes(xml,&xml.replace("&x;","&#13;")).is_empty());
+    }
+    #[test] fn doctype_with_quoted_angle_brackets_preserves_offsets() {
+        let dtd = "<?xml version='1.0'?>\n<!--avant--><!DOCTYPE r [\n<!ENTITY x 'é > b'>\n] ><?job ok?>\n";
+        let a = format!("{dtd}<r>&x;</r>");
+        assert!(changes(&a,&a.replace("&x;","é &gt; b")).is_empty());
+        let d = changes(&a,&a.replace("&x;","abc"));
+        assert_eq!(d.len(),1);
+        assert_eq!(d[0]["before_offset"],dtd.len());
+        assert_eq!(d[0]["before_line"],5);
+        let doc = parse(&a).unwrap();
+        assert_eq!(doc.prologue.len(),2);
+        assert_eq!(doc.doctype.unwrap().offset,dtd.find("<!DOCTYPE").unwrap());
+        assert_eq!(changes(&a,&a.replace("é > b","é > c")).len(),2);
+    }
+    #[test] fn whitespace_slots_between_fixed_markers() {
+        for marker in ["<!--c-->","<?job ok?>"] {
+            let a = format!("<r xml:space='preserve'>{marker} <a/> <b/> </r>");
+            let b = format!("<r xml:space='preserve'>{marker} <b/> <a/> </r>");
+            let c = changes(&a,&b);
+            assert_eq!(c.len(),1);
+            assert_eq!(c[0]["kind"],"moved");
+            assert_eq!(changes(&a,&b.replace(" <a/>","  <a/>")).len(),2);
+            let across = format!("<r xml:space='preserve'> <a/> {marker}<b/> </r>");
+            assert_eq!(changes(&a,&across)[0]["path"],"/r/node()");
+        }
+    }
+    #[test] fn qualified_uncertain_group_paths() {
+        let a = "<r xmlns:p='urn:g'><p:x id='z'/><p:x id='z'/></r>";
+        let b = "<s xmlns:p='urn:g'><p:x id='z'/><p:x id='z'/></s>";
+        for key in ["id","id\ncode"] {
+            let c: Vec<serde_json::Value>=serde_json::from_str(&compare(a,b,key,true).unwrap()).unwrap();
+            let group=c.iter().find(|c|c["kind"]=="uncertain").unwrap();
+            assert_eq!(group["path"],"/r/Q{urn:g}x");
+            assert_eq!(group["after_path"],"/s/Q{urn:g}x");
+        }
+    }
+    #[test] fn source_context_respects_xml_line_breaks() {
+        for sep in ["\n", "\r\n", "\r"] {
+            let input = format!("<r>{sep}<x a='1'/>{sep}</r>");
+            let result = changes(&input, &input.replace('1', "2"));
+            assert_eq!(result[0]["before_context"], "<x a='1'/>");
+            assert_eq!(result[0]["after_context"], "<x a='2'/>");
+        }
+    }
+
     #[test] fn accepts_plain_doctype_and_detects_changes() {
         assert_eq!(changes("<!DOCTYPE r><r/>","<!DOCTYPE r><r/>").len(),0);
         let c=changes("<!DOCTYPE r><r/>","<r/>");

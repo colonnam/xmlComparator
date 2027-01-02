@@ -1,3 +1,4 @@
+import { parseXmlDocument } from 'slimdom'
 import { launchBrowser } from './browser-launch.mjs'
 import assert from 'node:assert/strict'
 const browser=await launchBrowser()
@@ -41,5 +42,16 @@ try {
  await page.getByRole('button',{name:'Utiliser ce XML'}).click()
  assert.equal(await page.locator('.source textarea').first().inputValue(),formatted)
  assert.deepEqual(errors,[])
+ for (const space of ['\u00a0','&#160;']) {
+   const xml='<r><a/>'+space+'<b/><x xml:space="preserve"> <y/> </x></r>'
+   await page.locator('.source textarea').first().fill(xml)
+   await page.getByRole('button',{name:'Formater le XML'}).click()
+   await page.getByLabel('XML formaté').waitFor()
+   const result=await page.getByLabel('XML formaté').inputValue()
+   const doc=parseXmlDocument(result)
+   assert.equal(doc.documentElement.childNodes[1].data,'\u00a0')
+   assert.equal(doc.getElementsByTagName('x')[0].textContent,'  ')
+   await page.getByRole('button',{name:'Utiliser ce XML'}).click()
+ }
  console.log('XPath, espaces de noms, formatage et confinement réseau vérifiés')
 } finally { await browser.close() }

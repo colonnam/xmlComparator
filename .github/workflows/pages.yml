@@ -37,14 +37,30 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:pages
-      - run: npm run test:accessibility
-      - run: npm run test:long-lines
-      - run: npm run test:cancellation
-      - run: npm run test:progress
-      - run: npm run test:result-summary
-      - run: npm run test:candidates
-      - run: npm run test:doctype
+      - name: Tester tous les parcours navigateur
+        shell: bash
+        run: |
+          npm run preview -- --host 127.0.0.1 --port 4173 --strictPort > "$RUNNER_TEMP/xml-comparator-preview.log" 2>&1 &
+          preview_pid=$!
+          trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:4173/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:4173/ > /dev/null
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          import { spawnSync } from 'node:child_process'
+          const { scripts } = JSON.parse(readFileSync('package.json', 'utf8'))
+          const tests = Object.keys(scripts).filter(name => name.startsWith('test:'))
+          for (const name of tests) {
+            console.log(`Running ${name}`)
+            const result = spawnSync('npm', ['run', name], { stdio: 'inherit' })
+            if (result.error) throw result.error
+            if (result.status !== 0) process.exit(result.status ?? 1)
+          }
+          console.log(`${tests.length} browser test scripts passed`)
+          JS
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

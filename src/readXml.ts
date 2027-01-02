@@ -15,3 +15,9 @@ export async function readSource(source: string | File): Promise<string> {
   return text
 }
 
+export async function utf8BomBytes(source: string | File): Promise<number | null> {
+  if (typeof source === 'string') return null
+  const prefix=new Uint8Array(await source.slice(0,3).arrayBuffer())
+  return prefix.length===3 && prefix[0]===0xef && prefix[1]===0xbb && prefix[2]===0xbf ? 3 : 0
+}
+
