@@ -6,8 +6,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-  pages: write
-  id-token: write
 concurrency:
   group: pages
   cancel-in-progress: false
@@ -23,6 +21,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
       - name: Installer wasm-bindgen vérifié
         run: |
           curl -fsSL https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.131/wasm-bindgen-0.2.131-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/wasm-bindgen.tar.gz"
@@ -31,7 +30,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/wasm-bindgen.tar.gz" -C "$RUNNER_TEMP/wasm-bindgen" --strip-components=1
           echo "$RUNNER_TEMP/wasm-bindgen" >> "$GITHUB_PATH"
       - run: npm ci
+      - run: cargo fmt --manifest-path wasm/Cargo.toml --check
+      - run: cargo clippy --manifest-path wasm/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo test --manifest-path wasm/Cargo.toml --locked
+      - run: npm run test:unit
       - run: cargo build --manifest-path wasm/Cargo.toml --release --target wasm32-unknown-unknown --locked
       - run: wasm-bindgen wasm/target/wasm32-unknown-unknown/release/xml_comparator.wasm --target web --out-dir wasm/pkg
       - run: npm run typecheck
@@ -68,6 +70,10 @@ jobs:
     if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

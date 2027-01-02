@@ -2,7 +2,7 @@
 
 **Reprise après la sixième revue** — les neuf défauts reproduits sont corrigés localement. La fusion signale les conflits entre éléments visibles et exclus. La validation XSD retrouve le chemin du schéma principal et suspend la validation si ce chemin reste ambigu. Le [journal](PLAN_CORRECTIONS.md) détaille les cas et les vérifications. Les tests de régression sont dans [test:review](tests/review.mjs). Poursuivre les contrôles de publication encore ouverts, en particulier Safari, VoiceOver et les mesures sur une seconde machine. Aucun envoi sur GitHub.
 
-[Application sur GitHub Pages](https://xmlcomparator.github.io/xmlComparator/) · [Démarrage et tests](README.md) · [Mesures détaillées](benchmarks/RESULTATS.md) · [Ancien plan](https://github.com/xmlComparator/xmlComparator/blob/607c7cf633f936e4dd9b847d24795fb693574b72/PLAN.md)
+[Application sur GitHub Pages](https://xmlcomparator.github.io/) · [Démarrage et tests](README.md) · [Mesures détaillées](benchmarks/RESULTATS.md) · [Ancien plan](https://github.com/xmlComparator/xmlComparator/blob/607c7cf633f936e4dd9b847d24795fb693574b72/PLAN.md)
 
 ## 1. Périmètre et état des lieux
 
@@ -61,7 +61,7 @@ Commencer les tests automatiques dès les premières corrections. Les contrôles
 - [ ] **C1 · Couverture.** Le workflow découvre automatiquement les 31 scripts `test:*`. Les exécutions locales sont faites. Il reste à observer une exécution réelle sur GitHub Actions lors de la prochaine publication autorisée.
 - [ ] **C2 · Navigateurs.** Rejouer les parcours principaux dans Chromium, Firefox et WebKit. Vérifier dans Safari lui-même le dépôt, les dossiers, la navigation, le téléchargement des trois rapports et la validation XSD locale. Consigner versions, machine et anomalies.
 - [ ] **C3 · Accessibilité.** Compléter les tests automatiques par une relecture au clavier et avec VoiceOver. Vérifier l’annonce de la progression, de l’annulation, des erreurs, de la différence sélectionnée, des candidats et des refus de fusion. Vérifier le zoom à 200 % et les écrans étroits.
-- [ ] **C4 · Confidentialité et livraison.** Le contrôle local avec un marqueur synthétique a réussi sur les trois moteurs pour XML, DTD, XPath, XSD, fusion, exports et annulation. Voir le journal de la sixième revue. Après publication, ouvrir le site sous `/xmlComparator/`, actualiser et vérifier l’exemple, un export et le DOCTYPE sur des données synthétiques.
+- [ ] **C4 · Confidentialité et livraison.** Le contrôle local avec un marqueur synthétique a réussi sur les trois moteurs pour XML, DTD, XPath, XSD, fusion, exports et annulation. Voir le journal de la sixième revue. Après publication, ouvrir le site à la racine `/`, actualiser et vérifier l’exemple, un export et le DOCTYPE sur des données synthétiques.
 
 ### Performance sur 10 Mo par fichier
 
@@ -76,7 +76,7 @@ Les seuils reprennent les objectifs du plan initial. Mesurer sur une version de 
 
 - [ ] **C5 · Mesures de bout en bout.** Le catalogue et la navigation attendent les bons extraits. Sur le M3 Max, la médiane du catalogue est de 1 330 ms, le 95ᵉ centile de navigation était de 67,5 ms lors de la campagne précédente. Rejouer les scénarios sur une seconde machine moins puissante et compléter les mesures de charge Firefox et WebKit.
 - [ ] **C6 · Mémoire et gros résultats.** La campagne précédente incluait cinq comparaisons, l’arbre, les trois exports et le remplacement des sources. Le pic RSS de 2 100,2 Mio inclut tout le navigateur. Mesurer sur la seconde machine avant de fixer un budget.
-- [ ] **C7 · Optimisations guidées par les mesures.** Examiner le double calcul lors d’une exclusion XPath dans [compareWithRules.ts](src/compareWithRules.ts), la reconstruction de l’arbre, les filtrages répétés et la génération des rapports sur le fil de l’interface. Si nécessaire, ne transmettre que les pages utiles depuis le worker et y préparer les exports. Comparer les temps et le contenu avant et après chaque optimisation.
+- [x] **C7 · Optimisations guidées par les mesures.** La validation syntaxique passe par `check_xml` sans comparaison réflexive, et les empreintes de sous-arbre sont calculées une fois par document. Les exclusions XPath valident d’abord la DTD avec cette analyse unique, puis exécutent la comparaison réelle. La reconstruction de l’arbre, les filtrages répétés et la génération des rapports restent à examiner séparément si les mesures les désignent comme goulots.
 
 **Décision de publication** — valider A et B, documenter les résultats C et les éventuelles limites restantes, mettre à jour le README, puis vérifier le déploiement. Maintenir les refus explicites pour toute construction non prise en charge. Les fonctionnalités ci-dessous peuvent être livrées séparément.
 

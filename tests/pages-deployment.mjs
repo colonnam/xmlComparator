@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 // Servir le répertoire compilé au même chemin que le site GitHub Pages.
 const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist')
-const prefix = '/xmlComparator/'
+const prefix = '/'
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.json': 'application/json' }
 const server = createServer(async (req, res) => {
   try {
@@ -55,7 +55,7 @@ try {
   assert(urls.some(url => /\/assets\/xsdWorker-.*\.js$/.test(url)), 'Worker XSD absent')
   assert(urls.some(url => /\/assets\/xml_comparator_bg-.*\.wasm$/.test(url)), 'WASM de comparaison absent')
   assert(urls.some(url => /\/assets\/xmllint-.*\.wasm$/.test(url)), 'WASM XSD absent')
-  console.log('Chemin /xmlComparator/, actualisation, comparaison et validation XSD vérifiés')
+  console.log('Racine du site, actualisation, comparaison et validation XSD vérifiés')
 } finally {
   if (browser) await browser.close()
   await new Promise(resolve => server.close(resolve))

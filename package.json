@@ -50,6 +50,7 @@
     "test:candidates": "node tests/candidates.mjs",
     "benchmark:candidates": "node benchmarks/candidates-ten-megabytes.mjs",
     "typecheck": "tsc --noEmit",
+    "test:unit": "node --experimental-strip-types --test tests/unit-utilities.mjs",
     "test:doctype": "node tests/doctype.mjs",
     "benchmark:doctype": "node benchmarks/doctype-ten-megabytes.mjs"
   },

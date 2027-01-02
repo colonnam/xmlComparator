@@ -1,6 +1,6 @@
 # xmlComparator
 
-Application disponible sur [xmlComparator](https://xmlcomparator.github.io/xmlComparator/). Le moteur Rust s'exécute dans un Web Worker grâce à WebAssembly et les fichiers restent dans le navigateur.
+Application disponible sur [xmlComparator](https://xmlcomparator.github.io/). Le moteur Rust s'exécute dans un Web Worker grâce à WebAssembly et les fichiers restent dans le navigateur.
 
 ## Démarrer
 
@@ -89,7 +89,7 @@ Les mesures locales de fusion, de validation XSD, de navigation et d'annulation 
 
 ## Vérification du chemin GitHub Pages
 
-Après `npm run build`, lancer `npm run test:pages`. Le test sert les fichiers compilés sous `/xmlComparator/`, vérifie une comparaison avant et après actualisation, puis une validation XSD. Il contrôle le chargement des workers et des modules WebAssembly ainsi que les erreurs de requête. Il utilise un navigateur Playwright installé localement et ne nécessite pas de serveur de prévisualisation séparé. Le workflow GitHub Actions lance ce contrôle avant de préparer l’artefact destiné à Pages. La publication réelle reste une étape distincte.
+Après `npm run build`, lancer `npm run test:pages`. Le test sert les fichiers compilés à la racine, vérifie une comparaison avant et après actualisation, puis une validation XSD. Il contrôle le chargement des workers et des modules WebAssembly ainsi que les erreurs de requête. Il utilise un navigateur Playwright installé localement et ne nécessite pas de serveur de prévisualisation séparé. Le workflow GitHub Actions lance ce contrôle avant de préparer l’artefact destiné à Pages. La publication réelle reste une étape distincte.
 
 Le benchmark mémoire se lance avec `npm run benchmark:memory` lorsque le site compilé est servi localement. Il démarre Chromium avec un profil temporaire, mesure cinq comparaisons, l’arborescence, les exports JSON/XML/HTML et le remplacement des sources. Il échantillonne les processus du navigateur et, sur macOS, leur empreinte avec `footprint`. Ces mesures approximatives incluent le navigateur et ne représentent pas uniquement la mémoire du comparateur.
 
