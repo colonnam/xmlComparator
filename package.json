@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test:review": "node tests/review.mjs",
+    "test:language": "node tests/language.mjs",
     "test:browser": "node tests/browser-check.mjs",
     "test:e2e-stability": "node tests/e2e-stability.mjs",
     "test:first-difference": "node tests/first-difference.mjs",

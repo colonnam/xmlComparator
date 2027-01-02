@@ -2,6 +2,12 @@
 
 Application disponible sur [xmlComparator](https://xmlcomparator.github.io/). Le moteur Rust s'exécute dans un Web Worker grâce à WebAssembly et les fichiers restent dans le navigateur.
 
+[English version](https://xmlcomparator.github.io/?lang=en) · [Guide en français](https://xmlcomparator.github.io/?lang=fr#guide) · [English feature guide](https://xmlcomparator.github.io/?lang=en#guide)
+
+Utilisez **FR / EN** pour changer de langue sans perdre la comparaison. Le français est la langue initiale. Le navigateur mémorise le choix sur cet appareil. Un lien avec `?lang=fr` ou `?lang=en` permet d’ouvrir directement la langue souhaitée. Le guide comporte neuf rubriques, chacune avec une adresse partageable, par exemple [la fusion sélective](https://xmlcomparator.github.io/?lang=fr#guide/merge). Revenir au comparateur dans le même onglet conserve les documents en mémoire. Un rechargement efface la saisie.
+
+Le rapport HTML suit la langue affichée. Les rapports JSON et XML conservent leurs champs et valeurs d’origine dans les deux langues. Le test `npm run test:language` vérifie le changement de langue, la navigation dans le guide, les rapports et la conservation des données sur la version compilée servie localement.
+
 ## Démarrer
 
 Installer Node.js, Rust, la cible `wasm32-unknown-unknown` et `wasm-bindgen-cli` en version 0.2.131.

@@ -1,3 +1,4 @@
+import { useLanguage } from './Language'
 import React, { useEffect, useRef, useState } from 'react'
 
 type Pair = { path:string; left:number|null; right:number|null; status:string; detail:string }
@@ -19,6 +20,7 @@ function indexedFiles(files: File[]): Map<string,number> {
 }
 
 export function Directories({keyName,validKey,ignoreWhitespace,exclusions,onOpen}:Props) {
+  const { t, en, msg } = useLanguage()
   const [left,setLeft]=useState<File[]>([]), [right,setRight]=useState<File[]>([])
   const [pairs,setPairs]=useState<Pair[]>([])
   const [status,setStatus]=useState(''), [busy,setBusy]=useState(false), [page,setPage]=useState(0)
@@ -68,19 +70,19 @@ export function Directories({keyName,validKey,ignoreWhitespace,exclusions,onOpen
     if(side==='left') setLeft(value); else setRight(value)
   }
   const show=pairs.slice(page*50,(page+1)*50)
-  return <section className="directories" aria-label="Comparaison de dossiers">
-    <div className="directory-intro"><strong>Comparer deux dossiers</strong><small>Les fichiers XML sont associés par leur chemin relatif. Les autres fichiers sont ignorés.</small></div>
+  return <section className="directories" aria-label={t("Comparaison de dossiers")}>
+    <div className="directory-intro"><strong>{t("Comparer deux dossiers")}</strong><small>{t("Les fichiers XML sont associés par leur chemin relatif. Les autres fichiers sont ignorés.")}</small></div>
     <div className="directory-controls">
-      <label className="file-button">Dossier de départ<input aria-label="Dossier de départ" type="file" {...{webkitdirectory:'',directory:''}} multiple onChange={e=>choose(e.target.files,'left')}/></label>
-      <span>{left.length ? `${left.length} fichier(s)` : 'Aucun dossier'}</span>
-      <label className="file-button">Nouveau dossier<input aria-label="Nouveau dossier" type="file" {...{webkitdirectory:'',directory:''}} multiple onChange={e=>choose(e.target.files,'right')}/></label>
-      <span>{right.length ? `${right.length} fichier(s)` : 'Aucun dossier'}</span>
-      {busy ? <button className="secondary" onClick={()=>{reset();setStatus('Comparaison annulée.')}}>Annuler les dossiers</button> : <button className="primary" onClick={compare}>Comparer les dossiers</button>}
+      <label className="file-button">{t("Dossier de départ")}<input aria-label={t("Dossier de départ")} type="file" {...{webkitdirectory:'',directory:''}} multiple onChange={e=>choose(e.target.files,'left')}/></label>
+      <span>{left.length ? `${left.length} ${en ? (left.length===1?"file":"files") : "fichier(s)"}` : t("Aucun dossier")}</span>
+      <label className="file-button">{t("Nouveau dossier")}<input aria-label={t("Nouveau dossier")} type="file" {...{webkitdirectory:'',directory:''}} multiple onChange={e=>choose(e.target.files,'right')}/></label>
+      <span>{right.length ? `${right.length} ${en ? (right.length===1?"file":"files") : "fichier(s)"}` : t("Aucun dossier")}</span>
+      {busy ? <button className="secondary" onClick={()=>{reset();setStatus('Comparaison annulée.')}}>{t("Annuler les dossiers")}</button> : <button className="primary" onClick={compare}>{t("Comparer les dossiers")}</button>}
     </div>
-    <p role="status">{status}</p>
-    {pairs.length>0 && <><div className="directory-summary">{Object.keys(labels).filter(k=>k!=='pending').map(key=><span key={key}>{labels[key]} · {pairs.filter(p=>p.status===key).length}</span>)}</div>
-      <div className="directory-list">{show.map(item=><div key={item.path} className="directory-row"><code>{item.path}</code><span className={item.status}>{labels[item.status]}</span><small>{item.detail}</small>{item.left!==null && item.right!==null && item.status!=='pending' && <button className="secondary" onClick={()=>onOpen(left[item.left!],right[item.right!])}>Ouvrir</button>}</div>)}</div>
-      <div className="directory-pages"><button disabled={page===0} onClick={()=>setPage(page-1)}>← Précédent</button><span>{page+1} / {Math.ceil(pairs.length/50)}</span><button disabled={(page+1)*50>=pairs.length} onClick={()=>setPage(page+1)}>Suivant →</button></div>
+    <p role="status">{msg(status)}</p>
+    {pairs.length>0 && <><div className="directory-summary">{Object.keys(labels).filter(k=>k!=='pending').map(key=><span key={key}>{msg(labels[key])} · {pairs.filter(p=>p.status===key).length}</span>)}</div>
+      <div className="directory-list">{show.map(item=><div key={item.path} className="directory-row"><code>{item.path}</code><span className={item.status}>{msg(labels[item.status])}</span><small>{msg(item.detail)}</small>{item.left!==null && item.right!==null && item.status!=='pending' && <button className="secondary" onClick={()=>onOpen(left[item.left!],right[item.right!])}>{t("Ouvrir")}</button>}</div>)}</div>
+      <div className="directory-pages"><button disabled={page===0} onClick={()=>setPage(page-1)}>{t("← Précédent")}</button><span>{page+1} / {Math.ceil(pairs.length/50)}</span><button disabled={(page+1)*50>=pairs.length} onClick={()=>setPage(page+1)}>{t("Suivant →")}</button></div>
     </>}
   </section>
 }

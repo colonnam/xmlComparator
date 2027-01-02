@@ -32,6 +32,12 @@ export function summarizeChanges(changes: Change[]) {
   return incomplete ? { elements: elements.size, operations, toReview, incomplete:true as const } : { elements: elements.size, operations, toReview }
 }
 
+export function summaryText(summary:ReturnType<typeof summarizeChanges>, en:boolean) {
+  if(!en) return `${summary.elements} élément${summary.elements>1?'s':''} ${summary.incomplete ? `repéré${summary.elements>1?'s':''} sous réserve` : `identifié${summary.elements>1?'s':''}`} · ${summary.operations} opération${summary.operations>1?'s':''} ${summary.incomplete ? `détectée${summary.operations>1?'s':''} sous réserve` : `confirmée${summary.operations>1?'s':''}`} · ${summary.toReview} cas à vérifier`
+  const {elements,operations,toReview,incomplete}=summary
+  return `${elements} element${elements===1?'':'s'} ${incomplete?'provisionally identified':'identified'} · ${operations} operation${operations===1?'':'s'} ${incomplete?'pending review':'confirmed'} · ${toReview} to review`
+}
+
 function escapeMarkup(value: unknown): string {
   return String(value).replace(/[&<>"'\r]/g, char => ({
     '\r': '&#13;', '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -47,7 +53,7 @@ function escapeXml(value: unknown): string {
   }
   return escapeMarkup(text)
 }
-export function renderReport(report: Report, format: 'json' | 'xml' | 'html', includeSourceSnippets=true): string {
+export function renderReport(report: Report, format: 'json' | 'xml' | 'html', includeSourceSnippets=true, englishLabel?:(label:string)=>string): string {
   if (!includeSourceSnippets) {
     report={...report,changes:report.changes.map(change=>({...change,
       before_context:null,after_context:null,
@@ -68,14 +74,19 @@ export function renderReport(report: Report, format: 'json' | 'xml' | 'html', in
     }).join('\n')
     return `<?xml version="1.0" encoding="UTF-8"?>\n<rapport>\n  <resume><elements>${summary.elements}</elements><operations>${summary.operations}</operations><casAVerifier>${summary.toReview}</casAVerifier>${summary.incomplete ? "<incomplete>true</incomplete>" : ""}</resume>\n  <options>\n${optionFields}\n  </options>\n${rows}\n</rapport>\n`
   }
+  // The XML and JSON report formats stay language-independent.
+  const en=!!englishLabel
+  const headers=en
+    ? ['Type','Path','Destination','Before','After','Details','Lines before / after','Matched by','Original context','New context','Original candidates','New candidates']
+    : ['Type','Chemin','Destination','Avant','Après','Détail','Lignes avant / après','Association','Contexte avant','Contexte après','Candidats avant','Candidats après']
   const options = entries.map(([key,value]) => `<li>${escapeMarkup(key)} = ${escapeMarkup(value)}</li>`).join('')
   const candidateList = (items:Candidate[] | undefined) => items?.length
-    ? `<ul>${items.map(item => `<li>Ligne ${item.line} · position ${item.sibling_position}${item.preview ? ` · ${escapeMarkup(item.preview)}` : ''}</li>`).join('')}</ul>` : '—'
+    ? `<ul>${items.map(item => `<li>${en?'Line':'Ligne'} ${item.line} · position ${item.sibling_position}${item.preview ? ` · ${escapeMarkup(item.preview)}` : ''}</li>`).join('')}</ul>` : '—'
   // Label line endings visually without adding characters to the values
   // exposed through textContent when the report is read back.
-  const htmlValue = (value:string|null) => value===null ? '<em data-value-state="absent">Absent</em>'
-    : value==='' ? '<em data-value-state="empty">Chaîne vide</em>' : escapeMarkup(value)
+  const htmlValue = (value:string|null) => value===null ? `<em data-value-state="absent">${en?'Missing':'Absent'}</em>`
+    : value==='' ? `<em data-value-state="empty">${en?'Empty string':'Chaîne vide'}</em>` : escapeMarkup(value)
     .replace(/&#13;|\n/g, token => `<span class="eol" data-eol="${token==='&#13;' ? 'CR' : 'LF'}">${token}</span>`)
-  const rows = report.changes.map(c => `<tr><td>${escapeMarkup(c.kind)}</td><td><code>${escapeMarkup(c.path)}</code></td><td><code>${escapeMarkup(c.after_path ?? '—')}</code></td><td>${htmlValue(c.before)}</td><td>${htmlValue(c.after)}</td><td>${escapeMarkup(c.detail)}</td><td>${escapeMarkup(c.before_line ?? '—')} / ${escapeMarkup(c.after_line ?? '—')}</td><td>${escapeMarkup(c.matched_by ?? '—')}</td><td>${escapeMarkup(c.before_context ?? '—')}</td><td>${escapeMarkup(c.after_context ?? '—')}</td><td>${candidateList(c.before_candidates)}</td><td>${candidateList(c.after_candidates)}</td></tr>`).join('\n')
-  return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Rapport XML</title><style>body{font-family:system-ui;margin:2rem;color:#17233a}em[data-value-state]{background:#edf1f7;padding:1px 3px}.eol::before{content:attr(data-eol);font:11px monospace;color:#34465e;background:#edf1f7;padding:1px 3px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #d5dbe5;text-align:left;padding:.6rem;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere}th{background:#edf1f7}</style></head><body><h1>Rapport de comparaison XML</h1><p>${summary.elements} élément${summary.elements>1?'s':''} ${summary.incomplete ? `repéré${summary.elements>1?'s':''} sous réserve` : `identifié${summary.elements>1?'s':''}`} · ${summary.operations} opération${summary.operations>1?'s':''} ${summary.incomplete ? `détectée${summary.operations>1?'s':''} sous réserve` : `confirmée${summary.operations>1?'s':''}`} · ${summary.toReview} cas à vérifier</p><h2>Options</h2><ul>${options}</ul><table><thead><tr><th>Type</th><th>Chemin</th><th>Destination</th><th>Avant</th><th>Après</th><th>Détail</th><th>Lignes avant / après</th><th>Association</th><th>Contexte avant</th><th>Contexte après</th><th>Candidats avant</th><th>Candidats après</th></tr></thead><tbody>${rows}</tbody></table></body></html>`
+  const rows = report.changes.map(c => `<tr><td>${escapeMarkup(c.kind)}</td><td><code>${escapeMarkup(c.path)}</code></td><td><code>${escapeMarkup(c.after_path ?? '—')}</code></td><td>${htmlValue(c.before)}</td><td>${htmlValue(c.after)}</td><td>${escapeMarkup(englishLabel ? englishLabel(c.detail) : c.detail)}</td><td>${escapeMarkup(c.before_line ?? '—')} / ${escapeMarkup(c.after_line ?? '—')}</td><td>${escapeMarkup(c.matched_by ?? '—')}</td><td>${escapeMarkup(c.before_context ?? '—')}</td><td>${escapeMarkup(c.after_context ?? '—')}</td><td>${candidateList(c.before_candidates)}</td><td>${candidateList(c.after_candidates)}</td></tr>`).join('\n')
+  return `<!doctype html><html lang="${en?'en':'fr'}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${en?'XML report':'Rapport XML'}</title><style>body{font-family:system-ui;margin:2rem;color:#17233a}em[data-value-state]{background:#edf1f7;padding:1px 3px}.eol::before{content:attr(data-eol);font:11px monospace;color:#34465e;background:#edf1f7;padding:1px 3px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #d5dbe5;text-align:left;padding:.6rem;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere}th{background:#edf1f7}</style></head><body><h1>${en?'XML comparison report':'Rapport de comparaison XML'}</h1><p>${summaryText(summary,en)}</p><h2>Options</h2><ul>${options}</ul><table><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></body></html>`
 }

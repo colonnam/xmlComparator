@@ -142,7 +142,7 @@ Exécuter les fiches D dans l’ordre pour une mission couvrant la suite du plan
 - [ ] **D4 · Clés et associations.** Introduire la portée par chemin, puis montrer unicité et recouvrement des clés candidates. Lorsque `id` change et `code` reste stable, permettre une relance sur `code`. Pour des interprétations concurrentes, expliquer l’incertitude. Rejouer `test:candidates` et `test:composite-keys`.
 - [ ] **D5 · Fusion complexe.** Tester un déplacement imbriqué, un repère déplacé, puis une sélection partielle conflictuelle. Préserver les valeurs non retenues, refuser une insertion ambiguë et comparer la copie complète à la cible. Rejouer `test:merge-moves`, `test:merge-permutations` et `test:merge-cross-parent`.
 - [ ] **D6 · Navigation.** Paginer la recherche XPath, atteindre le 101ᵉ résultat, ouvrir sa branche et retrouver la même sélection dans les trois vues. Charger les branches inchangées à la demande. Mesurer avec `benchmark:navigation`.
-- [ ] **D7 · Aide.** Expliquer depuis le résultat les clés, règles, limites UTF-8 et XSD 1.0, les raccourcis et les données incluses dans les exports. Vérifier au clavier avec `test:accessibility` et actualiser la documentation.
+- [x] **D7 · Aide.** Expliquer depuis le résultat les clés, règles, limites UTF-8 et XSD 1.0, les raccourcis et les données incluses dans les exports. Le [guide bilingue](https://xmlcomparator.github.io/#guide) et le README couvrent les neuf rubriques. Contrôles au clavier et sur mobile avec `test:language` et `test:accessibility` sur Chromium, Firefox et WebKit.
 
 Rester au stade de l’étude pour les DTD avancées, les autres encodages, XSD 1.1 et le rapport global de dossiers. Voir la section 6 de [PLAN.md](PLAN.md).
 

@@ -1,3 +1,4 @@
+import { useLanguage } from './Language'
 import React,{useEffect,useRef,useState} from 'react'
 import type {Change} from './report'
 type Source={name:string;value:string|File}
@@ -11,6 +12,7 @@ function supported(c:Change):boolean {
  return c.kind==='modified' && (c.detail==='Attribut' || c.path.endsWith('/node()')) && c.before_position!==null && c.after_position!==null
 }
 export function MergePanel({keyName,left,right,changes,ignoreWhitespace,ignoreComments,exclusions,onUse}:Props) {
+  const { t, en, msg } = useLanguage()
  const [selected,setSelected]=useState<Set<number>>(new Set())
  const [page,setPage]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState(''),[preview,setPreview]=useState<string|null>(null)
  const worker=useRef<Worker|null>(null)
@@ -30,17 +32,17 @@ export function MergePanel({keyName,left,right,changes,ignoreWhitespace,ignoreCo
  const download=()=>{
   if(preview===null)return
   const url=URL.createObjectURL(new Blob([preview],{type:'application/xml;charset=utf-8'}))
-  const link=document.createElement('a');link.href=url;link.download='fusion.xml';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
+  const link=document.createElement('a');link.href=url;link.download=en?'merged.xml':'fusion.xml';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
  }
- return <section className="merge-panel" aria-label="Fusion sélective">
-  <strong>Fusion sélective vers la version de départ</strong>
-  <p>Sélectionnez les modifications à reprendre. Une copie est prévisualisée avant téléchargement. Le contenu mixte est fusionnable lorsque ses éléments restent associés dans le même ordre. Les insertions sans repère fiable sont refusées.</p>
+ return <section className="merge-panel" aria-label={t("Fusion sélective")}>
+  <strong>{t("Fusion sélective vers la version de départ")}</strong>
+  <p>{t("Sélectionnez les modifications à reprendre. Une copie est prévisualisée avant téléchargement. Le contenu mixte est fusionnable lorsque ses éléments restent associés dans le même ordre. Les insertions sans repère fiable sont refusées.")}</p>
   <div className="merge-list">{changes.slice(page*50,(page+1)*50).map((change,offset)=>{
    const index=page*50+offset
-   return <label key={index} className="merge-row"><input type="checkbox" checked={selected.has(index)} disabled={!supported(change)||busy} onChange={()=>toggle(index)}/><span><b>{change.detail}</b> <code>{change.path}</code>{!supported(change)&&<small> · non disponible</small>}</span></label>
+   return <label key={index} className="merge-row"><input type="checkbox" checked={selected.has(index)} disabled={!supported(change)||busy} onChange={()=>toggle(index)}/><span><b>{msg(change.detail)}</b> <code>{change.path}</code>{!supported(change)&&<small> {t("· non disponible")}</small>}</span></label>
   })}</div>
-  <div className="merge-toolbar"><button disabled={page===0} onClick={()=>setPage(page-1)}>← Précédent</button><span>{page+1} / {Math.max(1,Math.ceil(changes.length/50))}</span><button disabled={(page+1)*50>=changes.length} onClick={()=>setPage(page+1)}>Suivant →</button><span>{selected.size} sélectionnée(s)</span><button className="secondary" disabled={!selected.size||busy} onClick={run}>Prévisualiser la fusion</button>{busy&&<button className="secondary" onClick={()=>{worker.current?.terminate();worker.current=null;setBusy(false);setError('Fusion annulée.')}}>Annuler la fusion</button>}</div>
-  {busy&&<p role="status">Fusion en cours…</p>}{error&&<p role="alert">{error}</p>}
-  {preview!==null&&<div className="merge-preview"><label>Copie fusionnée<textarea aria-label="Copie fusionnée" readOnly value={preview}/></label><div><button className="secondary" onClick={download}>Télécharger la copie</button><button className="secondary" onClick={()=>onUse(preview)}>Utiliser comme nouvelle version</button></div></div>}
+  <div className="merge-toolbar"><button disabled={page===0} onClick={()=>setPage(page-1)}>{t("← Précédent")}</button><span>{page+1} / {Math.max(1,Math.ceil(changes.length/50))}</span><button disabled={(page+1)*50>=changes.length} onClick={()=>setPage(page+1)}>{t("Suivant →")}</button><span>{selected.size} {t("sélectionnée(s)")}</span><button className="secondary" disabled={!selected.size||busy} onClick={run}>{t("Prévisualiser la fusion")}</button>{busy&&<button className="secondary" onClick={()=>{worker.current?.terminate();worker.current=null;setBusy(false);setError('Fusion annulée.')}}>{t("Annuler la fusion")}</button>}</div>
+  {busy&&<p role="status">{t("Fusion en cours…")}</p>}{error&&<p role="alert">{msg(error)}</p>}
+  {preview!==null&&<div className="merge-preview"><label>{t("Copie fusionnée")}<textarea aria-label={t("Copie fusionnée")} readOnly value={preview}/></label><div><button className="secondary" onClick={download}>{t("Télécharger la copie")}</button><button className="secondary" onClick={()=>onUse(preview)}>{t("Utiliser comme nouvelle version")}</button></div></div>}
  </section>
 }
