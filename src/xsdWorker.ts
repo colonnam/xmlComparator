@@ -1,6 +1,7 @@
 import { parseXmlDocument } from 'slimdom'
-import init, { compare_xml } from '../wasm/pkg/xml_comparator'
+import init from '../wasm/pkg/xml_comparator'
 import { readSource } from './readXml'
+import { checkXml } from './xmlCheck'
 
 const XSD='http://www.w3.org/2001/XMLSchema'
 type Input={source:string|File; schema:File; extras:Array<{file:File;path:string}>}
@@ -48,7 +49,7 @@ self.onmessage=async (event:MessageEvent<Input>)=>{
   const {source,schema,extras}=event.data
   await init()
   const xml=await readSource(source)
-  compare_xml(xml,xml,'',true,'{}')
+  checkXml(xml)
   if(xml.includes('<!DOCTYPE') && parseXmlDocument(xml).doctype) throw new Error('Validation XSD indisponible pour un document avec DOCTYPE.')
   const basename=safePath(schema.name)
   const main=await readSource(schema)
@@ -73,7 +74,7 @@ self.onmessage=async (event:MessageEvent<Input>)=>{
     if(visited.has(path)) continue
     const text=files.get(path)
     if(text===undefined) throw new Error(`Schéma référencé manquant : ${path}. Ajoutez les fichiers XSD complémentaires.`)
-    compare_xml(text,text,'',true,'{}')
+    checkXml(text)
     visited.add(path)
     for(const target of refs(text,path)) {
       if(!files.has(target)) throw new Error(`Schéma référencé manquant : ${target}. Ajoutez les fichiers XSD complémentaires.`)

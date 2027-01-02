@@ -1,9 +1,12 @@
 import { parseXmlDocument } from 'slimdom'
 import { serializeXml } from './serializeXml'
 import { excludedNodes, exclusionTargets, type Target } from './xpathExclusions'
-import init, { compare_xml } from '../wasm/pkg/xml_comparator'
+import init from '../wasm/pkg/xml_comparator'
 import { readSource } from './readXml'
 import type { Change } from './report'
+import { checkXml } from './xmlCheck'
+import { compareWithRules } from './compareWithRules'
+import { verifyMergedChanges } from './mergeVerification'
 
 const XSI = 'http://www.w3.org/2001/XMLSchema-instance'
 const XMLNS = 'http://www.w3.org/2000/xmlns/'
@@ -58,10 +61,9 @@ self.onmessage=async (event:MessageEvent<Work>)=>{
   const rules=JSON.parse(exclusions)
   const oldText=await readSource(before), newText=await readSource(after)
   await init()
-  compare_xml(oldText,oldText,'',true,'{}')
-  compare_xml(newText,newText,'',true,'{}')
+  const oldCheck=checkXml(oldText), newCheck=checkXml(newText)
+  if(oldCheck.hasDoctype || newCheck.hasDoctype) throw new Error('Fusion indisponible pour un document avec DOCTYPE afin de préserver sa déclaration DTD.')
   const oldDoc=parseXmlDocument(oldText), newDoc=parseXmlDocument(newText)
-  if(oldDoc.doctype || newDoc.doctype) throw new Error('Fusion indisponible pour un document avec DOCTYPE afin de préserver sa déclaration DTD.')
   const types=new Map<any,TypeName>()
   // Capture inherited type names before detaching a subtree or importing it.
   function rememberTypes(source:any,copy:any) {
@@ -525,7 +527,9 @@ self.onmessage=async (event:MessageEvent<Work>)=>{
    }
   }
   const merged=serializeXml(oldDoc,oldText)
-  compare_xml(merged,merged,'',true,'{}')
+  checkXml(merged)
+  const {changes:remaining}=await compareWithRules(merged,newText,event.data.keyName ?? '',ignoreWhitespace,exclusions)
+  verifyMergedChanges(changes,selected,remaining)
   if(types.size) {
    // Re-read the serialized XML in case namespace fixup changed a binding.
    const copy=parseXmlDocument(merged)

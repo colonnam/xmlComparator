@@ -1,5 +1,7 @@
 import { parseXmlDocument, type Document, type Element, type Node } from 'slimdom'
-import { evaluateXPathToNodes } from 'fontoxpath'
+import fontoxpath from 'fontoxpath'
+
+const { evaluateXPathToNodes } = fontoxpath
 
 export type Target = { path: number[]; attribute: string | null }
 

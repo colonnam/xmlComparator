@@ -2,8 +2,9 @@ import { parseXmlDocument } from 'slimdom'
 import { withXPathText } from './xpathExclusions'
 import { serializeXml } from './serializeXml'
 import { evaluateXPathToNodes } from 'fontoxpath'
-import init, { compare_xml } from '../wasm/pkg/xml_comparator'
+import init from '../wasm/pkg/xml_comparator'
 import { readSource } from './readXml'
+import { checkXml } from './xmlCheck'
 
 function xpathKind(node:any) {
   switch(node.nodeType) {
@@ -61,9 +62,9 @@ self.onmessage = async (event:MessageEvent) => {
   try {
     const text=await readSource(event.data.source)
     await init()
-    const checked=JSON.parse(compare_xml(text,text,'',true,'{}')) // Même politique d’analyse que le comparateur.
+    const checked=checkXml(text)
     const doc=parseXmlDocument(text)
-    if (event.data.action==='xpath' && checked.some((change:any)=>change.kind==='uncertain' && change.path==='/doctype()')) throw new Error('XPath indisponible : la DTD de ce document n’est pas entièrement évaluée.')
+    if (event.data.action==='xpath' && checked.dtdIncomplete) throw new Error('XPath indisponible : la DTD de ce document n’est pas entièrement évaluée.')
     if (event.data.action==='format' && doc.doctype) throw new Error('Formatage indisponible pour un document avec DOCTYPE afin de préserver sa déclaration DTD.')
     if(event.data.action==='xpath') {
       const expression=String(event.data.expression).trim()

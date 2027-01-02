@@ -76,6 +76,21 @@ try {
  await page.getByRole('button',{name:'Prévisualiser la fusion'}).click()
  await page.getByLabel('Copie fusionnée').waitFor()
  assert.match(await page.getByLabel('Copie fusionnée').inputValue(),/id="a" v="2"/)
+ await page.getByRole('button',{name:'Masquer la fusion'}).click()
+ await page.getByLabel('Identification').selectOption('auto')
+ const duplicateOld='<r><b/><b/></r>'
+ const duplicateNew='<r><b x="1"/><b/></r>'
+ await sources.nth(0).fill(duplicateOld);await sources.nth(1).fill(duplicateNew)
+ await page.getByRole('button',{name:'Comparer les fichiers'}).click()
+ await page.getByRole('heading',{name:'1 différence détectée'}).waitFor()
+ await page.getByRole('button',{name:'Fusionner des différences'}).click()
+ const duplicateRows=page.locator('.merge-row')
+ assert.equal(await duplicateRows.count(),1)
+ assert.match(await duplicateRows.first().textContent(),/\/r\/b\[1\]\/@x/)
+ await duplicateRows.first().locator('input').check()
+ await page.getByRole('button',{name:'Prévisualiser la fusion'}).click()
+ await page.getByLabel('Copie fusionnée').waitFor()
+ assert.equal(await page.getByLabel('Copie fusionnée').inputValue(),duplicateNew)
  assert.deepEqual(external,[])
- console.log('Fusion sélective, copie, exclusions et originaux vérifiés')
+ console.log('Fusion sélective, doublons sans clé, copie, exclusions et originaux vérifiés')
 } finally { await browser.close() }

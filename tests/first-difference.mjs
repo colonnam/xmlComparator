@@ -46,5 +46,13 @@ try {
  const focused=page.locator(':focus')
  assert.equal(await focused.count(),1,'Keyboard focus should remain visible')
  assert.match(await focused.evaluate(element=>getComputedStyle(element).outlineWidth),/3px/,'Keyboard focus should have a visible outline')
+ await page.reload()
+ await sources.first().fill('<r>\n<a>1</a>\n<b>1</b><b>2</b>\n</r>')
+ await sources.last().fill('<r>\n<a>2</a>\n<b>3</b><b>4</b>\n</r>')
+ await page.getByRole('button',{name:'Comparer les fichiers'}).click()
+ await page.getByRole('heading',{name:'1 différence détectée'}).waitFor()
+ assert.match(await page.locator('.result-summary').textContent(),/1 cas à vérifier/)
+ await page.getByRole('button',{name:'Voir le premier écart'}).click()
+ assert.equal(await page.locator('.detail .path').textContent(),'/r/a[1]/node()')
  console.log('Accès au premier écart, replis sans perte et vues desktop/mobile vérifiés')
 } finally {await browser.close()}
